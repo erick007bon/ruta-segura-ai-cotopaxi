@@ -2,11 +2,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "https://erick6655-ruta-segura-cotopaxi.hf.space/api/$1"
-    },
-    {
-      "source": "/mapas/(.*)",
-      "destination": "https://erick6655-ruta-segura-cotopaxi.hf.space/mapas/$1"
+      "destination": "/api/index.py"
     },
     {
       "source": "/static/(.*)",
