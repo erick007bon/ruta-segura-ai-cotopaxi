@@ -10,7 +10,8 @@
 * **Integrantes:**
   * Erick Reinaldo Flores Zambrano (`eflores4006@utm.edu.ec`)
   * Wilson David Tabango Valladares
-  * `[Agregar integrantes restantes de AutomataUG antes de la exposición]`
+  * Guadalupe Bailón Vera
+  * Bolívar Daniel Romero
 * **Stack Principal:** LangChain 1.x (`create_agent` + `InMemorySaver`), `gemini-3.1-flash-lite` (`temperature=0`), `gemini-embedding-2-preview` (`3072` dim), ChromaDB (`cosine`), `osmnx`, `networkx`, `geopandas`, `shapely`, `folium`, `streamlit`, `arize-phoenix`.
 
 ---

@@ -101,7 +101,10 @@
 
 ---
 
-## 6. Pendientes por Confirmar Antes de Iniciar Fase 1
-1. Lista completa de **integrantes del Grupo AutomataUG** (actualmente confirmados: Erick Reinaldo Flores Zambrano y Wilson David Tabango Valladares).
-2. Confirmación de `GOOGLE_API_KEY` en `.env` local para las pruebas reales con Gemini y Chroma.
-3. Confirmar si arrancamos ya con la **Fase 1** (`osmnx`, `src/config.py`, `src/gis_engine.py` y primeros tests TDD).
+## 6. Equipo Confirmado (Grupo AutomataUG)
+1. **Erick Reinaldo Flores Zambrano** (`eflores4006@utm.edu.ec`)
+2. **Wilson David Tabango Valladares**
+3. **Guadalupe Bailón Vera**
+4. **Bolívar Daniel Romero**
+- Repositorio publicado: `https://github.com/erick007bon/ruta-segura-ai-cotopaxi.git` (`main`)
+- Entorno `.env` configurado con `GOOGLE_API_KEY` (excluido en `.gitignore`).
