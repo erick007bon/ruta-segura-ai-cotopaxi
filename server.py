@@ -52,7 +52,10 @@ def _get_orquestador():
 async def lifespan(_app: FastAPI):
     # Precargar motor GIS y orquestador al iniciar para respuestas instantáneas en UI
     await run_in_threadpool(get_gis_engine)
-    await run_in_threadpool(_get_orquestador)
+    try:
+        await run_in_threadpool(_get_orquestador)
+    except Exception as exc:
+        print(f"⚠️ Aviso: Orquestador no precargado al inicio ({exc}). Verifica GOOGLE_API_KEY en .env.")
     yield
 
 
@@ -126,7 +129,7 @@ def health():
 def mapa_inicial():
     gis = get_gis_engine()
     cupos = cargar_cupos()
-    m = folium.Map(location=[-0.295, -78.465], zoom_start=13, tiles="OpenStreetMap")
+    m = folium.Map(location=[-0.295, -78.465], zoom_start=13, tiles="CartoDB voyager")
 
     folium.GeoJson(
         gis.cotopaxi_gdf.__geo_interface__,

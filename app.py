@@ -164,7 +164,7 @@ def _cargar_orquestador():
 def _mapa_base_inicial_html() -> str:
     gis = _cargar_motor_gis()
     cupos = cargar_cupos()
-    m = folium.Map(location=[-0.295, -78.465], zoom_start=13, tiles="OpenStreetMap")
+    m = folium.Map(location=[-0.295, -78.465], zoom_start=13, tiles="CartoDB voyager")
 
     folium.GeoJson(
         gis.cotopaxi_gdf.__geo_interface__,

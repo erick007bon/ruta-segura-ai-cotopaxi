@@ -542,8 +542,10 @@ def _leaflet_page(js_layers: str, center_lat: float = -0.295, center_lon: float 
   <div class="banner-acad">{aviso_safe}</div>
   <script>
     const map = L.map('map').setView([{center_lat}, {center_lon}], {zoom});
-    const osm = L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-      attribution: '&copy; OpenStreetMap'
+    const osm = L.tileLayer('https://{{s}}.basemaps.cartocdn.com/rastertiles/voyager/{{z}}/{{x}}/{{y}}{{r}}.png', {{
+      attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+      subdomains: 'abcd',
+      maxZoom: 20
     }}).addTo(map);
     const cotopaxi = L.geoJSON({coto_json}, {{
       style: {{ color: '#dc2626', fillColor: '#ef4444', weight: 2, fillOpacity: 0.32 }}
@@ -555,7 +557,7 @@ def _leaflet_page(js_layers: str, center_lat: float = -0.295, center_lon: float 
       }}).bindTooltip(tip);
     }}
     {js_layers}
-    L.control.layers({{ "OpenStreetMap": osm }}, overlays, {{ collapsed: false }}).addTo(map);
+    L.control.layers({{ "Mapa Vial (CartoDB Voyager)": osm }}, overlays, {{ collapsed: false }}).addTo(map);
   </script>
 </body>
 </html>"""

@@ -186,7 +186,7 @@ def _generar_mapa_evacuacion(
     coords_completo: list[tuple[float, float]],
     modo: str,
 ) -> Path:
-    mapa = folium.Map(location=[origen_lat, origen_lon], zoom_start=14, tiles="OpenStreetMap")
+    mapa = folium.Map(location=[origen_lat, origen_lon], zoom_start=14, tiles="CartoDB voyager")
     _agregar_capa_cotopaxi(gis, mapa)
 
     if coords_completo:
@@ -254,7 +254,7 @@ def _generar_mapa_brigada(
     coords_completo_ref: list[tuple[float, float]],
 ) -> Path:
     mapa = folium.Map(
-        location=[base_ps["lat"], base_ps["lon"]], zoom_start=13, tiles="OpenStreetMap"
+        location=[base_ps["lat"], base_ps["lon"]], zoom_start=13, tiles="CartoDB voyager"
     )
     _agregar_capa_cotopaxi(gis, mapa)
 
