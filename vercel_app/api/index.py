@@ -69,10 +69,18 @@ def _norm(texto: str) -> str:
     return " ".join(s.split())
 
 
+def _get_api_key() -> str:
+    for var in ("GOOGLE_API_KEY", "API_GEMINI", "GEMINI_API_KEY"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val
+    return ""
+
+
 def _get_client() -> genai.Client:
-    api_key = os.environ.get("GOOGLE_API_KEY", "").strip()
+    api_key = _get_api_key()
     if not api_key:
-        raise RuntimeError("Falta variable de entorno GOOGLE_API_KEY en Vercel.")
+        raise RuntimeError("Falta variable de entorno GOOGLE_API_KEY o API_GEMINI en Vercel.")
     return genai.Client(api_key=api_key)
 
 
@@ -452,7 +460,7 @@ def api_health():
         "equipo": "Grupo AutomataUG — Equipo 5 (Ruta Segura)",
         "modelo_llm": MODELO_LLM,
         "modelo_embedding": BUNDLE["modelo_embedding"],
-        "api_key_configurada": bool(os.environ.get("GOOGLE_API_KEY", "").strip()),
+        "api_key_configurada": bool(_get_api_key()),
         "aviso_academico": AVISO_ACADEMICO,
         "grafo_stats": BUNDLE["grafo_stats"],
     }
