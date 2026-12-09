@@ -1,0 +1,23 @@
+# Secretos y entorno local
+.env
+*.key
+
+# Capturas personales y archivos temporales
+WhatsApp Image *.jpeg
+outputs/uploads/
+outputs/registro_evacuados.txt
+outputs/cupos_vivos.json
+notebooks/*.html
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# Datos generados y caché pesado
+outputs/chroma_db/
+outputs/mapas/*.html
+.ipynb_checkpoints/
