@@ -32,6 +32,7 @@ from src.config import (
 from src.cupos_store import cargar_cupos, reiniciar_simulacion, simular_llenado_punto
 from src.gis_engine import get_gis_engine
 from src.orchestrator import conversar, crear_orquestador
+from src.routing_tools import agregar_capas_base
 
 WEB_DIR = PROJECT_ROOT / "web"
 UPLOADS_DIR = OUTPUTS_DIR / "uploads"
@@ -129,7 +130,8 @@ def health():
 def mapa_inicial():
     gis = get_gis_engine()
     cupos = cargar_cupos()
-    m = folium.Map(location=[-0.295, -78.465], zoom_start=13, tiles="CartoDB voyager")
+    m = folium.Map(location=[-0.295, -78.465], zoom_start=13, tiles=None)
+    agregar_capas_base(m)
 
     folium.GeoJson(
         gis.cotopaxi_gdf.__geo_interface__,

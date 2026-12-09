@@ -133,6 +133,31 @@ def ruta_cruza_lahar(gis, G: nx.MultiDiGraph, nodos: list[int]) -> bool:
     return False
 
 
+_ESRI_ATTR = "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, USGS"
+_ESRI_SVC = "https://server.arcgisonline.com/ArcGIS/rest/services"
+
+
+def agregar_capas_base(mapa: folium.Map) -> None:
+    """Capas base sin API key (Esri). OSM bloquea file:// y CARTO ahora exige clave."""
+    folium.TileLayer(
+        tiles=f"{_ESRI_SVC}/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}",
+        attr=_ESRI_ATTR, name="Oscuro (Esri)", max_native_zoom=16, max_zoom=19, show=True,
+    ).add_to(mapa)
+    folium.TileLayer(
+        tiles=f"{_ESRI_SVC}/World_Street_Map/MapServer/tile/{{z}}/{{y}}/{{x}}",
+        attr=_ESRI_ATTR, name="Calle (Esri)", max_native_zoom=19, max_zoom=19, show=False,
+    ).add_to(mapa)
+    folium.TileLayer(
+        tiles=f"{_ESRI_SVC}/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}",
+        attr=_ESRI_ATTR, name="Satelite (Esri)", max_native_zoom=19, max_zoom=19, show=False,
+    ).add_to(mapa)
+    folium.TileLayer(
+        tiles=f"{_ESRI_SVC}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{{z}}/{{y}}/{{x}}",
+        attr=_ESRI_ATTR, name="Nombres de calles", overlay=True, control=True,
+        max_native_zoom=16, max_zoom=19, show=True, zIndex=5,
+    ).add_to(mapa)
+
+
 def _inyectar_banner_academico(mapa: folium.Map) -> None:
     aviso_html = html_lib.escape(AVISO_ACADEMICO)
     banner = f"""
@@ -186,7 +211,8 @@ def _generar_mapa_evacuacion(
     coords_completo: list[tuple[float, float]],
     modo: str,
 ) -> Path:
-    mapa = folium.Map(location=[origen_lat, origen_lon], zoom_start=14, tiles="CartoDB voyager")
+    mapa = folium.Map(location=[origen_lat, origen_lon], zoom_start=14, tiles=None)
+    agregar_capas_base(mapa)
     _agregar_capa_cotopaxi(gis, mapa)
 
     if coords_completo:
@@ -254,8 +280,9 @@ def _generar_mapa_brigada(
     coords_completo_ref: list[tuple[float, float]],
 ) -> Path:
     mapa = folium.Map(
-        location=[base_ps["lat"], base_ps["lon"]], zoom_start=13, tiles="CartoDB voyager"
+        location=[base_ps["lat"], base_ps["lon"]], zoom_start=13, tiles=None
     )
+    agregar_capas_base(mapa)
     _agregar_capa_cotopaxi(gis, mapa)
 
     if coords_completo_ref:

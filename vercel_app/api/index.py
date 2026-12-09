@@ -566,10 +566,19 @@ def _leaflet_page(js_layers: str, center_lat: float = -0.295, center_lon: float 
   <div class="banner-acad">{aviso_safe}</div>
   <script>
     const map = L.map('map').setView([{center_lat}, {center_lon}], {zoom});
-    const osm = L.tileLayer('https://{{s}}.basemaps.cartocdn.com/rastertiles/voyager/{{z}}/{{x}}/{{y}}{{r}}.png', {{
-      attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-      subdomains: 'abcd',
-      maxZoom: 20
+    const esriAttr = 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, USGS';
+    const esriSvc = 'https://server.arcgisonline.com/ArcGIS/rest/services';
+    const baseOscuro = L.tileLayer(esriSvc + '/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
+      attribution: esriAttr, maxNativeZoom: 16, maxZoom: 19
+    }}).addTo(map);
+    const baseCalle = L.tileLayer(esriSvc + '/World_Street_Map/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
+      attribution: esriAttr, maxNativeZoom: 19, maxZoom: 19
+    }});
+    const baseSat = L.tileLayer(esriSvc + '/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
+      attribution: esriAttr, maxNativeZoom: 19, maxZoom: 19
+    }});
+    const labelsOscuro = L.tileLayer(esriSvc + '/Canvas/World_Dark_Gray_Reference/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
+      maxNativeZoom: 16, maxZoom: 19, zIndex: 5
     }}).addTo(map);
     const cotopaxi = L.geoJSON({coto_json}, {{
       style: {{ color: '#dc2626', fillColor: '#ef4444', weight: 2, fillOpacity: 0.32 }}
@@ -581,7 +590,8 @@ def _leaflet_page(js_layers: str, center_lat: float = -0.295, center_lon: float 
       }}).bindTooltip(tip);
     }}
     {js_layers}
-    L.control.layers({{ "Mapa Vial (CartoDB Voyager)": osm }}, overlays, {{ collapsed: false }}).addTo(map);
+    overlays["Nombres de calles"] = labelsOscuro;
+    L.control.layers({{ "Oscuro (Esri)": baseOscuro, "Calle (Esri)": baseCalle, "Satelite (Esri)": baseSat }}, overlays, {{ collapsed: false }}).addTo(map);
   </script>
 </body>
 </html>"""

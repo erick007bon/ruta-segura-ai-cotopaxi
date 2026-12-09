@@ -26,6 +26,7 @@ from src.config import (
 from src.cupos_store import cargar_cupos, reiniciar_simulacion, simular_llenado_punto
 from src.gis_engine import get_gis_engine
 from src.orchestrator import conversar, crear_orquestador
+from src.routing_tools import agregar_capas_base
 
 st.set_page_config(
     page_title="Ruta Segura COE — AutomataUG",
@@ -164,7 +165,8 @@ def _cargar_orquestador():
 def _mapa_base_inicial_html() -> str:
     gis = _cargar_motor_gis()
     cupos = cargar_cupos()
-    m = folium.Map(location=[-0.295, -78.465], zoom_start=13, tiles="CartoDB voyager")
+    m = folium.Map(location=[-0.295, -78.465], zoom_start=13, tiles=None)
+    agregar_capas_base(m)
 
     folium.GeoJson(
         gis.cotopaxi_gdf.__geo_interface__,
