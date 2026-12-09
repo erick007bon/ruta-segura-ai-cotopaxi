@@ -166,6 +166,15 @@ function updateMapIfPresent(data) {
   }
 }
 
+async function safeJson(res) {
+  const raw = await res.text();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(`HTTP ${res.status}: ${raw.slice(0, 180) || "Respuesta no JSON del servidor"}`);
+  }
+}
+
 async function sendPrompt(mensaje) {
   if (!mensaje.trim() || busy) return;
   appendMessage({ role: "user", text: mensaje });
@@ -177,7 +186,7 @@ async function sendPrompt(mensaje) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mensaje, thread_id: threadId }),
     });
-    const data = await res.json();
+    const data = await safeJson(res);
     loader.remove();
     if (!res.ok) throw new Error(data.detail || "Error en servidor");
     appendMessage({ role: "assistant", text: data.respuesta, tools: data.tools_usadas || [] });
@@ -202,7 +211,7 @@ async function uploadImageFile(file) {
     fd.append("file", file);
     fd.append("thread_id", threadId);
     const res = await fetch("/api/upload-lista", { method: "POST", body: fd });
-    const data = await res.json();
+    const data = await safeJson(res);
     loader.remove();
     if (!res.ok) throw new Error(data.detail || "Error procesando imagen");
     appendMessage({ role: "assistant", text: data.respuesta, tools: data.tools_usadas || [] });
@@ -227,7 +236,7 @@ async function runOfficialDemoImage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ thread_id: threadId }),
     });
-    const data = await res.json();
+    const data = await safeJson(res);
     loader.remove();
     if (!res.ok) throw new Error(data.detail || "Error en demo imagen");
     appendMessage({ role: "assistant", text: data.respuesta, tools: data.tools_usadas || [] });

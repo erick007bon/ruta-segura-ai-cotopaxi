@@ -452,6 +452,7 @@ def api_health():
         "equipo": "Grupo AutomataUG — Equipo 5 (Ruta Segura)",
         "modelo_llm": MODELO_LLM,
         "modelo_embedding": BUNDLE["modelo_embedding"],
+        "api_key_configurada": bool(os.environ.get("GOOGLE_API_KEY", "").strip()),
         "aviso_academico": AVISO_ACADEMICO,
         "grafo_stats": BUNDLE["grafo_stats"],
     }
@@ -461,19 +462,34 @@ def api_health():
 def api_chat(req: ChatReq):
     if not req.mensaje.strip():
         raise HTTPException(status_code=400, detail="Mensaje vacío.")
-    return _run_chat_turn(req.mensaje, req.thread_id)
+    try:
+        return _run_chat_turn(req.mensaje, req.thread_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
 
 
 @app.post("/api/upload-lista")
 async def api_upload_lista(file: UploadFile = File(...), thread_id: str = Form("coe_default")):
-    data = await file.read()
-    mime = file.content_type or "image/png"
-    return _run_vision_y_brigada(data, mime, Path(file.filename or "lista.png").name)
+    try:
+        data = await file.read()
+        mime = file.content_type or "image/png"
+        return _run_vision_y_brigada(data, mime, Path(file.filename or "lista.png").name)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
 
 
 @app.post("/api/demo-lista-oficial")
 def api_demo_lista_oficial(_req: DemoImgReq):
-    return _run_vision_y_brigada(DEMO_IMG_PATH.read_bytes(), "image/png", DEMO_IMG_PATH.name)
+    try:
+        return _run_vision_y_brigada(DEMO_IMG_PATH.read_bytes(), "image/png", DEMO_IMG_PATH.name)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
 
 
 @app.get("/api/cupos")
