@@ -12,12 +12,14 @@ from typing import Any, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from google import genai
 from google.genai import types
 from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent
+WEB_DIR = BASE_DIR.parent / "web"
 DATA_DIR = BASE_DIR / "data"
 BUNDLE_PATH = DATA_DIR / "vercel_bundle.json"
 DEMO_IMG_PATH = DATA_DIR / "lista_brigada_conocoto.png"
@@ -34,6 +36,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+if WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
 # Estado en memoria (por instancia serverless)
 _SESSIONS: dict[str, list[types.Content]] = {}
@@ -431,6 +435,14 @@ class SimLlenadoReq(BaseModel):
 
 class ReiniciarReq(BaseModel):
     limpiar_registro: bool = True
+
+
+@app.get("/")
+def serve_root():
+    index_file = WEB_DIR / "index.html"
+    if not index_file.exists():
+        raise HTTPException(status_code=404, detail="index.html no encontrado")
+    return FileResponse(str(index_file))
 
 
 @app.get("/api/health")

@@ -7,6 +7,8 @@
 ## 1. Equipo e Información General
 
 * **Grupo:** AutomataUG — Equipo 5 (**Ruta Segura**)
+* **Aplicación Web en Producción (Vercel):** [https://ruta-segura-ai-cotopaxi-s83t.vercel.app](https://ruta-segura-ai-cotopaxi-s83t.vercel.app)
+* **Repositorio GitHub:** [https://github.com/erick007bon/ruta-segura-ai-cotopaxi](https://github.com/erick007bon/ruta-segura-ai-cotopaxi)
 * **Integrantes:**
   * Erick Reinaldo Flores Zambrano (`erick.floreszam@ug.edu.ec`)
   * Wilson David Tabango Valladares
