@@ -8,7 +8,7 @@
 
 * **Grupo:** AutomataUG — Equipo 5 (**Ruta Segura**)
 * **Integrantes:**
-  * Erick Reinaldo Flores Zambrano (`eflores4006@utm.edu.ec`)
+  * Erick Reinaldo Flores Zambrano (`erick.floreszam@ug.edu.ec`)
   * Wilson David Tabango Valladares
   * Guadalupe Bailón Vera
   * Bolívar Daniel Romero

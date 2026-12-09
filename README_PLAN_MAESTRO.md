@@ -102,7 +102,7 @@
 ---
 
 ## 6. Equipo Confirmado (Grupo AutomataUG)
-1. **Erick Reinaldo Flores Zambrano** (`eflores4006@utm.edu.ec`)
+1. **Erick Reinaldo Flores Zambrano** (`erick.floreszam@ug.edu.ec`)
 2. **Wilson David Tabango Valladares**
 3. **Guadalupe Bailón Vera**
 4. **Bolívar Daniel Romero**

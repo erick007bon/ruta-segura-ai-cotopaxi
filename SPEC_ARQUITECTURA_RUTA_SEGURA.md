@@ -10,7 +10,7 @@
 |---|---|
 | **Programa** | Semillero de Inteligencia Artificial 2026 (Netlife & Universidad de Guayaquil) |
 | **Equipo asignado** | **Grupo AutomataUG — Equipo 5: Ruta Segura** |
-| **Integrantes** | Erick Reinaldo Flores Zambrano (`eflores4006@utm.edu.ec`), Wilson David Tabango Valladares, Guadalupe Bailón Vera, Bolívar Daniel Romero |
+| **Integrantes** | Erick Reinaldo Flores Zambrano (`erick.floreszam@ug.edu.ec`), Wilson David Tabango Valladares, Guadalupe Bailón Vera, Bolívar Daniel Romero |
 | **Exposiciones** | Semana del 14 al 18 de diciembre de 2026 |
 | **Meta de evaluación** | **110 / 100 puntos** (100 pts rúbrica base + 10 pts bonus completos) |
 | **Perfiles atendidos** | 1) **Ciudadano** (evacuación personal o familiar a pie/con movilidad reducida)<br>2) **Jefe de Brigada** (lectura de listas manuscritas, enrutamiento multi-viaje con prioridades, registro oficial, reporte operativo y control de cupos) |
