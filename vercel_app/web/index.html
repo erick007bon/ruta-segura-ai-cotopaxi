@@ -4,6 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Ruta Segura COE · Volcán Cotopaxi · AutomataUG</title>
+  <meta name="theme-color" content="#070b14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon-coe.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -147,8 +151,12 @@
           </svg>
         </div>
 
+        <span class="status-pill offline-pill hidden" id="offlineBadge">📡 MODO OFFLINE (Caché local)</span>
         <span class="status-pill" id="pillModel">gemini-3.1-flash-lite</span>
         <span class="status-pill mono hidden" id="pillThread">coe_init</span>
+        <button type="button" class="btn btn-primary btn-sm hidden" id="btnInstallPwa" title="Instalar Ruta Segura en tu celular o PC">
+          📲 Instalar App
+        </button>
         <button type="button" class="btn btn-ghost btn-sm" id="btnOpenHero" title="Mostrar portada del Cotopaxi">
           🌋 Portada
         </button>
@@ -365,6 +373,15 @@
                 🆘 ENVIAR ALERTA SOS AHORA
               </button>
             </form>
+
+            <div class="sos-fallback-block">
+              <div class="sos-fallback-label">¿Sin datos estables? Envía respaldo inmediato en 1 toque:</div>
+              <div class="sos-fallback-row">
+                <button type="button" class="btn btn-whatsapp btn-sm" id="btnSosWhatsapp">📲 WhatsApp SOS</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnSosSms">💬 SMS</button>
+                <a class="btn btn-ecu911 btn-sm" href="tel:911" title="Solo en emergencia real">📞 Llamar ECU 911</a>
+              </div>
+            </div>
             <div class="citizen-result hidden" id="sosConfirmBox"></div>
           </section>
 
@@ -401,6 +418,25 @@
             <div class="citizen-result hidden" id="safeConfirmBox"></div>
           </section>
         </div>
+
+        <!-- Checklist Mochila de Emergencia Offline (Protocolo Sec. 5) -->
+        <section class="card" id="checklistMochila">
+          <div class="card-head" style="margin-bottom:8px;">
+            <div>
+              <div class="hud-kicker">FUNCIONA SIN INTERNET · GUARDADO EN TU TELÉFONO</div>
+              <h3>🎒 Checklist Rápido — Mochila de Emergencia (Sec. 5)</h3>
+            </div>
+            <span class="mono muted" id="checklistProgress">0 / 6 listos</span>
+          </div>
+          <div class="checklist-grid">
+            <label class="check-card"><input type="checkbox" data-pack="agua" /><span>💧 Agua potable (2L/persona) + alimento no perecible</span></label>
+            <label class="check-card"><input type="checkbox" data-pack="docs" /><span>🪪 Cédulas y documentos en bolsa impermeable</span></label>
+            <label class="check-card"><input type="checkbox" data-pack="meds" /><span>💊 Medicinas esenciales y recetas médicas</span></label>
+            <label class="check-card"><input type="checkbox" data-pack="luz" /><span>🔦 Linterna, radio AM/FM a pilas y powerbank</span></label>
+            <label class="check-card"><input type="checkbox" data-pack="ceniza" /><span>😷 Mascarilla N95 y gafas (ceniza volcánica)</span></label>
+            <label class="check-card"><input type="checkbox" data-pack="botiquin" /><span>🩹 Botiquín, silbato y manta térmica</span></label>
+          </div>
+        </section>
       </div>
     </main>
 

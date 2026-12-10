@@ -1696,6 +1696,95 @@ document.getElementById("btnDownloadLog").addEventListener("click", () => {
   a.click();
 });
 
+/* ═══════════════════════════════════════════════════════════════════
+   FASE 2: WHATSAPP / SMS SOS EN 1 TOQUE · CHECKLIST OFFLINE · PWA
+   ═══════════════════════════════════════════════════════════════════ */
+function buildSosFallbackText() {
+  const nombre = document.getElementById("sosNombre")?.value.trim() || "Ciudadano sin nombre";
+  const cantidad = document.getElementById("sosCantidad")?.value || "1";
+  const sector = document.getElementById("sosSector")?.value.trim() || "Valle de los Chillos";
+  const silla = document.getElementById("sosSilla")?.checked ? "SI (Silla de ruedas / Mov. reducida)" : "No";
+  const lat = citizenLastPos.lat;
+  const lon = citizenLastPos.lon;
+  return (
+    `🆘 ALERTA SOS RUTA SEGURA (COTOPAXI)\n` +
+    `Nombre: ${nombre}\n` +
+    `Personas: ${cantidad}\n` +
+    `Silla de ruedas: ${silla}\n` +
+    `Sector: ${sector}\n` +
+    `GPS: ${lat}, ${lon}\n` +
+    `Mapa: https://maps.google.com/?q=${lat},${lon}`
+  );
+}
+
+document.getElementById("btnSosWhatsapp")?.addEventListener("click", () => {
+  const msg = encodeURIComponent(buildSosFallbackText());
+  window.open(`https://wa.me/?text=${msg}`, "_blank", "noopener");
+  showToast("📲 Abriendo WhatsApp con tus coordenadas listas...");
+});
+
+document.getElementById("btnSosSms")?.addEventListener("click", () => {
+  const msg = encodeURIComponent(buildSosFallbackText());
+  window.location.href = `sms:?body=${msg}`;
+  showToast("💬 Abriendo SMS con tus coordenadas GPS...");
+});
+
+function initOfflineChecklist() {
+  const KEY = "ruta_segura_checklist_v1";
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (_) {}
+  const boxes = document.querySelectorAll('#checklistMochila input[type="checkbox"][data-pack]');
+  const progEl = document.getElementById("checklistProgress");
+
+  function refresh() {
+    let checked = 0;
+    boxes.forEach((b) => { if (b.checked) checked += 1; });
+    if (progEl) progEl.textContent = `${checked} / ${boxes.length} listos`;
+  }
+
+  boxes.forEach((b) => {
+    const k = b.dataset.pack;
+    b.checked = Boolean(saved[k]);
+    b.addEventListener("change", () => {
+      saved[k] = b.checked;
+      try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (_) {}
+      refresh();
+    });
+  });
+  refresh();
+}
+
+let deferredPwaPrompt = null;
+function initPwaAndOfflineMonitor() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
+  const installBtn = document.getElementById("btnInstallPwa");
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredPwaPrompt = e;
+    installBtn?.classList.remove("hidden");
+  });
+  installBtn?.addEventListener("click", async () => {
+    if (!deferredPwaPrompt) return;
+    deferredPwaPrompt.prompt();
+    await deferredPwaPrompt.userChoice;
+    deferredPwaPrompt = null;
+    installBtn.classList.add("hidden");
+  });
+
+  const badge = document.getElementById("offlineBadge");
+  function syncOnlineUi() {
+    const off = !navigator.onLine;
+    badge?.classList.toggle("hidden", !off);
+    if (off) showToast("📡 Sin conexión: operando con caché offline de puntos seguros y checklist.");
+  }
+  window.addEventListener("online", syncOnlineUi);
+  window.addEventListener("offline", syncOnlineUi);
+  syncOnlineUi();
+}
+
 // Inicialización
 initAshParticles();
 animateHeroCounters();
@@ -1703,3 +1792,5 @@ initInteractiveMap();
 addWelcomeMessage();
 loadInitialData();
 startLiveSyncPolling();
+initOfflineChecklist();
+initPwaAndOfflineMonitor();

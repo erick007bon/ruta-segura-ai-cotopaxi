@@ -52,6 +52,10 @@ _LIVE_STATE: dict[str, Any] = {
 }
 
 
+def _has_upstash() -> bool:
+    return bool(os.environ.get("UPSTASH_REDIS_REST_URL", "").strip() and os.environ.get("UPSTASH_REDIS_REST_TOKEN", "").strip())
+
+
 def _redis_sync_get() -> Optional[dict]:
     url = os.environ.get("UPSTASH_REDIS_REST_URL", "").strip()
     tok = os.environ.get("UPSTASH_REDIS_REST_TOKEN", "").strip()
@@ -60,7 +64,7 @@ def _redis_sync_get() -> Optional[dict]:
     try:
         import urllib.request
         req = urllib.request.Request(
-            f"{url.rstrip('/')}/get/ruta_segura_live_v1",
+            f"{url.rstrip('/')}/get/ruta_segura_live_v2",
             headers={"Authorization": f"Bearer {tok}"},
         )
         with urllib.request.urlopen(req, timeout=2.5) as r:
@@ -77,7 +81,7 @@ def _redis_sync_set(payload: dict) -> None:
         return
     try:
         import urllib.request
-        body = json.dumps(["SET", "ruta_segura_live_v1", json.dumps(payload)]).encode("utf-8")
+        body = json.dumps(["SET", "ruta_segura_live_v2", json.dumps(payload)]).encode("utf-8")
         req = urllib.request.Request(
             url.rstrip("/"),
             data=body,
@@ -172,10 +176,13 @@ def _bump_live_state(event_msg: str, client_id: str = "srv", alert_level: Option
     snap = {
         **_LIVE_STATE,
         "cupos_locales": _cupos_locales_resumen(),
+        "registro_lineas": list(_REGISTRO_LINEAS),
         "registro_count": len(_REGISTRO_LINEAS),
+        "personas_full": list(_PERSONAS_REGISTRO),
         "sos_lista": _sos_activos_ordenados(),
         "personas_publicas": [_vista_publica_persona(p) for p in _PERSONAS_REGISTRO],
         "resumen_personas": _resumen_personas(),
+        "sync_backend": "upstash-redis" if _has_upstash() else "realtime-memory",
     }
     _redis_sync_set(snap)
     return snap
@@ -592,6 +599,26 @@ def serve_root():
     return FileResponse(str(index_file))
 
 
+@app.get("/manifest.json")
+def serve_manifest():
+    f = WEB_DIR / "manifest.json"
+    if not f.exists():
+        raise HTTPException(status_code=404, detail="manifest.json no encontrado")
+    return FileResponse(str(f), media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+def serve_sw():
+    f = WEB_DIR / "sw.js"
+    if not f.exists():
+        raise HTTPException(status_code=404, detail="sw.js no encontrado")
+    return FileResponse(
+        str(f),
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+    )
+
+
 @app.get("/api/health")
 def api_health():
     return {
@@ -600,6 +627,7 @@ def api_health():
         "modelo_llm": MODELO_LLM,
         "modelo_embedding": BUNDLE["modelo_embedding"],
         "api_key_configurada": bool(_get_api_key()),
+        "sync_backend": "upstash-redis" if _has_upstash() else "realtime-memory",
         "aviso_academico": AVISO_ACADEMICO,
         "grafo_stats": BUNDLE["grafo_stats"],
     }
@@ -641,6 +669,7 @@ def api_demo_lista_oficial(_req: DemoImgReq):
 
 @app.get("/api/cupos")
 def api_cupos():
+    _sync_from_redis_if_newer()
     return {
         "cupos_todos": list(_CUPOS_ESTADO.values()),
         "ids_locales": BUNDLE["ids_locales"],
@@ -651,6 +680,7 @@ def api_cupos():
 
 @app.post("/api/simular-llenado")
 def api_simular_llenado(req: SimLlenadoReq):
+    _sync_from_redis_if_newer()
     if req.punto_id not in _CUPOS_ESTADO:
         raise HTTPException(status_code=404, detail="Punto seguro no encontrado.")
     ps = _CUPOS_ESTADO[req.punto_id]
@@ -704,6 +734,7 @@ class SosEstadoReq(BaseModel):
 
 
 def _sync_from_redis_if_newer() -> Optional[dict]:
+    global _PERSONAS_REGISTRO, _REGISTRO_LINEAS
     remote = _redis_sync_get()
     if remote and int(remote.get("version", 0)) > int(_LIVE_STATE.get("version", 0)):
         _LIVE_STATE["version"] = int(remote["version"])
@@ -711,18 +742,21 @@ def _sync_from_redis_if_newer() -> Optional[dict]:
         _LIVE_STATE["lahar_minutes"] = int(remote.get("lahar_minutes", 0))
         _LIVE_STATE["last_event"] = remote.get("last_event", "")
         _LIVE_STATE["client_id"] = remote.get("client_id", "remote")
+        _LIVE_STATE["updated_at"] = remote.get("updated_at", _LIVE_STATE["updated_at"])
         for cp in remote.get("cupos_locales", []):
             if cp["id"] in _CUPOS_ESTADO:
                 _CUPOS_ESTADO[cp["id"]].update(cp)
+        if isinstance(remote.get("personas_full"), list):
+            _PERSONAS_REGISTRO = list(remote["personas_full"])
+        if isinstance(remote.get("registro_lineas"), list):
+            _REGISTRO_LINEAS = list(remote["registro_lineas"])
         return remote
     return None
 
 
 @app.get("/api/live-state")
 def api_live_state():
-    remote = _sync_from_redis_if_newer()
-    if remote:
-        return {**remote, "backend": "upstash-redis"}
+    _sync_from_redis_if_newer()
     return {
         **_LIVE_STATE,
         "cupos_locales": _cupos_locales_resumen(),
@@ -730,12 +764,13 @@ def api_live_state():
         "sos_lista": _sos_activos_ordenados(),
         "personas_publicas": [_vista_publica_persona(p) for p in _PERSONAS_REGISTRO],
         "resumen_personas": _resumen_personas(),
-        "backend": "realtime-memory",
+        "sync_backend": "upstash-redis" if _has_upstash() else "realtime-memory",
     }
 
 
 @app.post("/api/live-event")
 def api_live_event(req: LiveEventReq):
+    _sync_from_redis_if_newer()
     return _bump_live_state(
         req.event_msg,
         client_id=req.client_id,
@@ -746,6 +781,7 @@ def api_live_event(req: LiveEventReq):
 
 @app.post("/api/sos")
 def api_crear_sos(req: SosReq):
+    _sync_from_redis_if_newer()
     nombre = req.nombre.strip()
     if not nombre:
         raise HTTPException(status_code=400, detail="Por favor escribe tu nombre para enviar el SOS.")
@@ -776,6 +812,7 @@ def api_crear_sos(req: SosReq):
 
 @app.post("/api/estoy-a-salvo")
 def api_estoy_a_salvo(req: EstoyASalvoReq):
+    _sync_from_redis_if_newer()
     nombre = req.nombre.strip()
     if not nombre:
         raise HTTPException(status_code=400, detail="Escribe tu nombre para registrarte como a salvo.")
@@ -822,6 +859,7 @@ def api_estoy_a_salvo(req: EstoyASalvoReq):
 
 @app.post("/api/sos/{sos_id}/estado")
 def api_actualizar_sos(sos_id: str, req: SosEstadoReq):
+    _sync_from_redis_if_newer()
     item = next((p for p in _PERSONAS_REGISTRO if p["id"] == sos_id), None)
     if not item:
         raise HTTPException(status_code=404, detail="Alerta SOS no encontrada.")

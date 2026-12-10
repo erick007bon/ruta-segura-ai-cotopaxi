@@ -917,11 +917,44 @@ body[data-alert="roja"] .seismo-trace { animation-duration: 0.9s; }
 .st-camino .status-badge { background: rgba(245, 158, 11, 0.18); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.45); }
 .st-sos .status-badge { background: rgba(239, 68, 68, 0.22); color: #fecaca; border: 1px solid rgba(239, 68, 68, 0.55); }
 
+/* ═══════════════════════════════════════════════════════════════════
+   FASE 2: OFFLINE PWA · WHATSAPP / SMS / ECU 911 · CHECKLIST
+   ═══════════════════════════════════════════════════════════════════ */
+.offline-pill {
+  background: rgba(245, 158, 11, 0.22) !important;
+  border-color: rgba(245, 158, 11, 0.65) !important;
+  color: #fde68a !important;
+}
+.sos-fallback-block {
+  margin-top: 2px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--border-subtle);
+}
+.sos-fallback-label { font-size: 11px; color: var(--text-muted); margin-bottom: 6px; }
+.sos-fallback-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.btn-whatsapp {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #a7f3d0;
+}
+.btn-whatsapp:hover { background: rgba(16, 185, 129, 0.34); border-color: #34d399; }
+.btn-ecu911 {
+  background: rgba(220, 38, 38, 0.22);
+  border-color: rgba(248, 113, 113, 0.6);
+  color: #fecaca;
+}
+.btn-ecu911:hover { background: rgba(220, 38, 38, 0.38); border-color: #f87171; }
+.checklist-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
 @media (max-width: 1024px) {
   .chat-dock { width: calc(100vw - 24px); bottom: 138px; height: 48vh; top: auto; }
   .lahar-timer-card { width: calc(100vw - 24px); right: 12px; }
   .sos-queue-card { display: none; }
   .vehicle-hud { width: calc(100vw - 24px); bottom: 138px; }
   .live-capacity-strip { grid-template-columns: repeat(2, 1fr); }
-  .audit-grid, .kpi-grid, .hero-stats, .hero-doors, .citizen-grid, .finder-grid { grid-template-columns: 1fr; }
+  .audit-grid, .kpi-grid, .hero-stats, .hero-doors, .citizen-grid, .finder-grid, .checklist-grid { grid-template-columns: 1fr; }
 }

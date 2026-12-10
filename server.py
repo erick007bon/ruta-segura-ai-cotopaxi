@@ -109,6 +109,26 @@ def index():
     return FileResponse(str(index_path))
 
 
+@app.get("/manifest.json")
+def serve_manifest():
+    f = WEB_DIR / "manifest.json"
+    if not f.exists():
+        raise HTTPException(status_code=404, detail="manifest.json no encontrado")
+    return FileResponse(str(f), media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+def serve_sw():
+    f = WEB_DIR / "sw.js"
+    if not f.exists():
+        raise HTTPException(status_code=404, detail="sw.js no encontrado")
+    return FileResponse(
+        str(f),
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+    )
+
+
 @app.get("/api/health")
 def health():
     gis = get_gis_engine()
