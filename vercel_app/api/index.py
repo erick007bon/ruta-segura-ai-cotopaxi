@@ -39,9 +39,146 @@ app.add_middleware(
 if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
-# Estado en memoria (por instancia serverless)
+# Estado en memoria (por instancia serverless) + Sync en vivo opcional vía Upstash Redis REST
 _SESSIONS: dict[str, list[types.Content]] = {}
 _REGISTRO_LINEAS: list[str] = []
+_LIVE_STATE: dict[str, Any] = {
+    "version": 1,
+    "alert_level": "normal",
+    "lahar_minutes": 0,
+    "last_event": "Sistema iniciado",
+    "updated_at": datetime.now().isoformat(timespec="seconds"),
+    "client_id": "init",
+}
+
+
+def _redis_sync_get() -> Optional[dict]:
+    url = os.environ.get("UPSTASH_REDIS_REST_URL", "").strip()
+    tok = os.environ.get("UPSTASH_REDIS_REST_TOKEN", "").strip()
+    if not url or not tok:
+        return None
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            f"{url.rstrip('/')}/get/ruta_segura_live_v1",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as r:
+            res = json.loads(r.read().decode()).get("result")
+            return json.loads(res) if res else None
+    except Exception:
+        return None
+
+
+def _redis_sync_set(payload: dict) -> None:
+    url = os.environ.get("UPSTASH_REDIS_REST_URL", "").strip()
+    tok = os.environ.get("UPSTASH_REDIS_REST_TOKEN", "").strip()
+    if not url or not tok:
+        return
+    try:
+        import urllib.request
+        body = json.dumps(["SET", "ruta_segura_live_v1", json.dumps(payload)]).encode("utf-8")
+        req = urllib.request.Request(
+            url.rstrip("/"),
+            data=body,
+            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=2.5).read()
+    except Exception:
+        pass
+
+
+def _personas_iniciales() -> list[dict]:
+    hora = datetime.now().strftime("%H:%M")
+    return [
+        {
+            "id": "sim_01",
+            "nombre": "Teresa Ayala",
+            "cantidad": 1,
+            "silla_ruedas": True,
+            "estado": "EN_CAMINO",
+            "punto_seguro_id": "PS-11",
+            "punto_seguro_nombre": "Parque La Moya",
+            "sector": "Conocoto (Simulacro)",
+            "lat": -0.2952,
+            "lon": -78.4748,
+            "hora_actualizacion": hora,
+            "responsable": "Brigada Conocoto #1",
+        },
+        {
+            "id": "sim_02",
+            "nombre": "Familia Paredes",
+            "cantidad": 3,
+            "silla_ruedas": False,
+            "estado": "A_SALVO",
+            "punto_seguro_id": "PS-28",
+            "punto_seguro_nombre": "Parque la Armenia",
+            "sector": "Puente 3 / Armenia (Simulacro)",
+            "lat": -0.2702,
+            "lon": -78.4703,
+            "hora_actualizacion": hora,
+            "responsable": "Autoreporte verificado",
+        },
+    ]
+
+
+_PERSONAS_REGISTRO: list[dict] = _personas_iniciales()
+
+
+def _resumen_personas() -> dict:
+    a_salvo = sum(int(p.get("cantidad", 1)) for p in _PERSONAS_REGISTRO if p.get("estado") == "A_SALVO")
+    en_camino = sum(int(p.get("cantidad", 1)) for p in _PERSONAS_REGISTRO if p.get("estado") == "EN_CAMINO")
+    sos_activos = sum(1 for p in _PERSONAS_REGISTRO if p.get("estado") == "SOS_PENDIENTE")
+    return {
+        "a_salvo": a_salvo,
+        "en_camino": en_camino,
+        "sos_activos": sos_activos,
+        "total_registros": len(_PERSONAS_REGISTRO),
+    }
+
+
+def _sos_activos_ordenados() -> list[dict]:
+    activos = [p for p in _PERSONAS_REGISTRO if p.get("estado") in ("SOS_PENDIENTE", "EN_CAMINO")]
+    activos.sort(key=lambda x: (0 if x.get("estado") == "SOS_PENDIENTE" else 1, 0 if x.get("silla_ruedas") else 1))
+    return activos
+
+
+def _vista_publica_persona(p: dict) -> dict:
+    """Vista privada-segura para Buscador de Familiares (sin teléfonos ni dirección exacta)."""
+    return {
+        "id": p["id"],
+        "nombre": p["nombre"],
+        "cantidad": p.get("cantidad", 1),
+        "silla_ruedas": bool(p.get("silla_ruedas", False)),
+        "estado": p["estado"],
+        "punto_seguro_id": p.get("punto_seguro_id") or "",
+        "punto_seguro_nombre": p.get("punto_seguro_nombre") or "Pendiente de asignación",
+        "sector": p.get("sector") or "Valle de los Chillos",
+        "hora_actualizacion": p.get("hora_actualizacion") or "",
+        "responsable": p.get("responsable") or "COE Ruta Segura",
+    }
+
+
+def _bump_live_state(event_msg: str, client_id: str = "srv", alert_level: Optional[str] = None, lahar_minutes: Optional[int] = None) -> dict:
+    _LIVE_STATE["version"] = int(_LIVE_STATE.get("version", 0)) + 1
+    if alert_level in ("normal", "amarilla", "naranja", "roja"):
+        _LIVE_STATE["alert_level"] = alert_level
+    if lahar_minutes is not None:
+        _LIVE_STATE["lahar_minutes"] = max(0, min(60, int(lahar_minutes)))
+    _LIVE_STATE["last_event"] = event_msg
+    _LIVE_STATE["client_id"] = client_id
+    _LIVE_STATE["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    snap = {
+        **_LIVE_STATE,
+        "cupos_locales": _cupos_locales_resumen(),
+        "registro_count": len(_REGISTRO_LINEAS),
+        "sos_lista": _sos_activos_ordenados(),
+        "personas_publicas": [_vista_publica_persona(p) for p in _PERSONAS_REGISTRO],
+        "resumen_personas": _resumen_personas(),
+    }
+    _redis_sync_set(snap)
+    return snap
 
 
 def _estado_cupos_inicial() -> dict[str, dict]:
@@ -379,6 +516,7 @@ def _run_chat_turn(mensaje: str, thread_id: str) -> dict:
         "respuesta": texto,
         "tools_usadas": tools_usadas,
         "mapa_url": mapa_url,
+        "route_key": Path(mapa_url).name if mapa_url else None,
         "mapa_filename": Path(mapa_url).name + ".html" if mapa_url else None,
         "cupos_locales": _cupos_locales_resumen(),
     }
@@ -419,6 +557,7 @@ def _run_vision_y_brigada(img_bytes: bytes, mime: str, nombre_archivo: str) -> d
         "respuesta": resumen,
         "tools_usadas": ["analizar_lista_brigada", "ruta_brigada"],
         "mapa_url": mapa_url,
+        "route_key": "brigada_oficial",
         "mapa_filename": "brigada_oficial.html",
         "imagen_nombre": nombre_archivo,
         "cupos_locales": _cupos_locales_resumen(),
@@ -517,21 +656,241 @@ def api_simular_llenado(req: SimLlenadoReq):
     ps = _CUPOS_ESTADO[req.punto_id]
     ps["cupo_disponible"] = max(0, int(req.cupo_restante))
     ps["ocupados"] = ps["capacidad_max"] - ps["cupo_disponible"]
+    _bump_live_state(f"{req.punto_id} actualizado a {ps['cupo_disponible']} cupos")
     return {"ok": True, "actualizado": ps, "cupos_locales": _cupos_locales_resumen()}
 
 
 @app.post("/api/reiniciar")
 def api_reiniciar(req: ReiniciarReq):
-    global _CUPOS_ESTADO
+    global _CUPOS_ESTADO, _PERSONAS_REGISTRO
     _CUPOS_ESTADO = _estado_cupos_inicial()
+    _PERSONAS_REGISTRO = _personas_iniciales()
     if req.limpiar_registro:
         _REGISTRO_LINEAS.clear()
+    _bump_live_state("Simulación y cupos reiniciados", alert_level="normal", lahar_minutes=0)
     return {"ok": True, "cupos_locales": _cupos_locales_resumen()}
+
+
+class LiveEventReq(BaseModel):
+    alert_level: Optional[str] = None
+    lahar_minutes: Optional[int] = None
+    event_msg: str = "Actualización COE"
+    client_id: str = "web"
+
+
+class SosReq(BaseModel):
+    nombre: str
+    cantidad: int = 1
+    silla_ruedas: bool = False
+    lat: float = -0.29356
+    lon: float = -78.47892
+    sector: str = "Zona Cero / Valle de los Chillos"
+    client_id: str = "citizen"
+
+
+class EstoyASalvoReq(BaseModel):
+    nombre: str
+    cantidad: int = 1
+    punto_seguro_id: str = "PS-11"
+    responsable: str = "Autoreporte ciudadano"
+    client_id: str = "citizen"
+
+
+class SosEstadoReq(BaseModel):
+    estado: str
+    punto_seguro_id: str = "PS-11"
+    brigadista: str = "Brigada COE"
+    client_id: str = "brigada"
+
+
+def _sync_from_redis_if_newer() -> Optional[dict]:
+    remote = _redis_sync_get()
+    if remote and int(remote.get("version", 0)) > int(_LIVE_STATE.get("version", 0)):
+        _LIVE_STATE["version"] = int(remote["version"])
+        _LIVE_STATE["alert_level"] = remote.get("alert_level", "normal")
+        _LIVE_STATE["lahar_minutes"] = int(remote.get("lahar_minutes", 0))
+        _LIVE_STATE["last_event"] = remote.get("last_event", "")
+        _LIVE_STATE["client_id"] = remote.get("client_id", "remote")
+        for cp in remote.get("cupos_locales", []):
+            if cp["id"] in _CUPOS_ESTADO:
+                _CUPOS_ESTADO[cp["id"]].update(cp)
+        return remote
+    return None
+
+
+@app.get("/api/live-state")
+def api_live_state():
+    remote = _sync_from_redis_if_newer()
+    if remote:
+        return {**remote, "backend": "upstash-redis"}
+    return {
+        **_LIVE_STATE,
+        "cupos_locales": _cupos_locales_resumen(),
+        "registro_count": len(_REGISTRO_LINEAS),
+        "sos_lista": _sos_activos_ordenados(),
+        "personas_publicas": [_vista_publica_persona(p) for p in _PERSONAS_REGISTRO],
+        "resumen_personas": _resumen_personas(),
+        "backend": "realtime-memory",
+    }
+
+
+@app.post("/api/live-event")
+def api_live_event(req: LiveEventReq):
+    return _bump_live_state(
+        req.event_msg,
+        client_id=req.client_id,
+        alert_level=req.alert_level,
+        lahar_minutes=req.lahar_minutes,
+    )
+
+
+@app.post("/api/sos")
+def api_crear_sos(req: SosReq):
+    nombre = req.nombre.strip()
+    if not nombre:
+        raise HTTPException(status_code=400, detail="Por favor escribe tu nombre para enviar el SOS.")
+    ps_rec = _CUPOS_ESTADO["PS-11"] if _CUPOS_ESTADO["PS-11"]["cupo_disponible"] > 0 else _CUPOS_ESTADO["PS-28"]
+    sos_id = f"sos_{datetime.now().strftime('%H%M%S')}_{len(_PERSONAS_REGISTRO) + 1}"
+    item = {
+        "id": sos_id,
+        "nombre": nombre,
+        "cantidad": max(1, int(req.cantidad)),
+        "silla_ruedas": bool(req.silla_ruedas),
+        "estado": "SOS_PENDIENTE",
+        "punto_seguro_id": ps_rec["id"],
+        "punto_seguro_nombre": ps_rec["nombre"],
+        "sector": req.sector.strip() or "Valle de los Chillos",
+        "lat": float(req.lat),
+        "lon": float(req.lon),
+        "hora_actualizacion": datetime.now().strftime("%H:%M"),
+        "responsable": "Esperando brigada",
+    }
+    _PERSONAS_REGISTRO.insert(0, item)
+    _bump_live_state(
+        f"🆘 SOS recibido: {nombre} ({item['cantidad']} pers.{' · Silla de ruedas' if item['silla_ruedas'] else ''})",
+        client_id=req.client_id,
+        alert_level="roja",
+    )
+    return {"ok": True, "sos": item, "recomendado": ps_rec}
+
+
+@app.post("/api/estoy-a-salvo")
+def api_estoy_a_salvo(req: EstoyASalvoReq):
+    nombre = req.nombre.strip()
+    if not nombre:
+        raise HTTPException(status_code=400, detail="Escribe tu nombre para registrarte como a salvo.")
+    pid = req.punto_seguro_id if req.punto_seguro_id in _CUPOS_ESTADO else "PS-11"
+    ps = _CUPOS_ESTADO[pid]
+    cant = max(1, int(req.cantidad))
+    if ps["cupo_disponible"] >= cant:
+        ps["cupo_disponible"] -= cant
+        ps["ocupados"] += cant
+    hora = datetime.now().strftime("%H:%M")
+
+    existente = next((p for p in _PERSONAS_REGISTRO if _norm(p["nombre"]) == _norm(nombre)), None)
+    if existente:
+        existente["estado"] = "A_SALVO"
+        existente["cantidad"] = cant
+        existente["punto_seguro_id"] = pid
+        existente["punto_seguro_nombre"] = ps["nombre"]
+        existente["hora_actualizacion"] = hora
+        existente["responsable"] = req.responsable
+        item = existente
+    else:
+        item = {
+            "id": f"salvo_{datetime.now().strftime('%H%M%S')}_{len(_PERSONAS_REGISTRO) + 1}",
+            "nombre": nombre,
+            "cantidad": cant,
+            "silla_ruedas": False,
+            "estado": "A_SALVO",
+            "punto_seguro_id": pid,
+            "punto_seguro_nombre": ps["nombre"],
+            "sector": ps["nombre"],
+            "lat": ps["lat"],
+            "lon": ps["lon"],
+            "hora_actualizacion": hora,
+            "responsable": req.responsable,
+        }
+        _PERSONAS_REGISTRO.insert(0, item)
+
+    _REGISTRO_LINEAS.append(
+        f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] Nombre: {nombre} ({cant}) | Estado: A_SALVO | Destino: {pid} {ps['nombre']} | Hora: {hora} | Responsable: {req.responsable}"
+    )
+    _bump_live_state(f"✅ {nombre} reportado A SALVO en {ps['nombre']}", client_id=req.client_id)
+    return {"ok": True, "persona": _vista_publica_persona(item), "cupos_locales": _cupos_locales_resumen()}
+
+
+@app.post("/api/sos/{sos_id}/estado")
+def api_actualizar_sos(sos_id: str, req: SosEstadoReq):
+    item = next((p for p in _PERSONAS_REGISTRO if p["id"] == sos_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="Alerta SOS no encontrada.")
+    nuevo_estado = req.estado.upper()
+    if nuevo_estado not in ("SOS_PENDIENTE", "EN_CAMINO", "A_SALVO"):
+        raise HTTPException(status_code=400, detail="Estado no válido.")
+
+    pid = req.punto_seguro_id if req.punto_seguro_id in _CUPOS_ESTADO else "PS-11"
+    ps = _CUPOS_ESTADO[pid]
+    prev_estado = item["estado"]
+    item["estado"] = nuevo_estado
+    item["punto_seguro_id"] = pid
+    item["punto_seguro_nombre"] = ps["nombre"]
+    item["hora_actualizacion"] = datetime.now().strftime("%H:%M")
+    item["responsable"] = req.brigadista
+
+    if nuevo_estado == "A_SALVO" and prev_estado != "A_SALVO":
+        cant = int(item.get("cantidad", 1))
+        if ps["cupo_disponible"] >= cant:
+            ps["cupo_disponible"] -= cant
+            ps["ocupados"] += cant
+        _REGISTRO_LINEAS.append(
+            f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] Nombre: {item['nombre']} ({cant}) | Silla: {item.get('silla_ruedas')} | Destino: {pid} {ps['nombre']} | Hora: {item['hora_actualizacion']} | Brigadista: {req.brigadista}"
+        )
+
+    etiqueta = "🚑 EN CAMINO" if nuevo_estado == "EN_CAMINO" else "✅ A SALVO"
+    _bump_live_state(f"{etiqueta}: {item['nombre']} ({ps['nombre']})", client_id=req.client_id)
+    return {
+        "ok": True,
+        "persona": _vista_publica_persona(item),
+        "sos_lista": _sos_activos_ordenados(),
+        "cupos_locales": _cupos_locales_resumen(),
+    }
+
+
+@app.get("/api/buscar-familiar")
+def api_buscar_familiar(q: str = ""):
+    remote = _sync_from_redis_if_newer()
+    personas_src = remote.get("personas_publicas") if remote and remote.get("personas_publicas") else [_vista_publica_persona(p) for p in _PERSONAS_REGISTRO]
+    qn = _norm(q)
+    if qn:
+        lista = [
+            p for p in personas_src
+            if qn in _norm(p["nombre"]) or qn in _norm(p["sector"]) or qn in _norm(p["punto_seguro_nombre"])
+        ]
+    else:
+        lista = personas_src
+    resumen = remote.get("resumen_personas") if remote and remote.get("resumen_personas") else _resumen_personas()
+    return {
+        "query": q,
+        "resultados": lista,
+        "resumen": resumen,
+        "aviso_privacidad": "Por seguridad, no se muestran teléfonos ni direcciones exactas; solo estado, punto seguro y hora.",
+    }
 
 
 @app.get("/api/evaluacion")
 def api_evaluacion():
     return {"disponible": True, **BUNDLE["evaluacion"]}
+
+
+@app.get("/api/mapa-datos")
+def api_mapa_datos():
+    return {
+        "cotopaxi_geojson": BUNDLE["cotopaxi_geojson"],
+        "puntos_locales": _cupos_locales_resumen(),
+        "rutas_reales": BUNDLE["rutas_reales"],
+        "aviso_academico": AVISO_ACADEMICO,
+    }
 
 
 # ── Generador Dinámico de Mapas Leaflet.js (sin escribir disco) ──
@@ -559,6 +918,10 @@ def _leaflet_page(js_layers: str, center_lat: float = -0.295, center_lon: float 
       border-radius: 8px; font-family: Arial, sans-serif; font-size: 11.5px;
       border: 1px solid #eab308;
     }}
+    @keyframes routeFlowAnim {{ to {{ stroke-dashoffset: -48; }} }}
+    @keyframes laharPulseAnim {{ 0%, 100% {{ fill-opacity: 0.24; }} 50% {{ fill-opacity: 0.38; }} }}
+    .route-flow-dash {{ animation: routeFlowAnim 1.3s linear infinite; pointer-events: none; }}
+    .lahar-zone-pulse {{ animation: laharPulseAnim 2.8s ease-in-out infinite; }}
   </style>
 </head>
 <body>
@@ -581,7 +944,7 @@ def _leaflet_page(js_layers: str, center_lat: float = -0.295, center_lon: float 
       maxNativeZoom: 16, maxZoom: 19, zIndex: 5
     }}).addTo(map);
     const cotopaxi = L.geoJSON({coto_json}, {{
-      style: {{ color: '#dc2626', fillColor: '#ef4444', weight: 2, fillOpacity: 0.32 }}
+      style: {{ color: '#dc2626', fillColor: '#ef4444', weight: 2, fillOpacity: 0.32, className: 'lahar-zone-pulse' }}
     }}).bindTooltip('Zona Lahar Cotopaxi (Amenaza)').addTo(map);
     const overlays = {{ "Zona Lahar Cotopaxi": cotopaxi }};
     function pin(lat, lon, label, color, tip) {{
@@ -627,6 +990,7 @@ def api_mapa_ruta(route_key: str):
             fg = f"fgV{v['viaje_num']}"
             js_parts.append(f"const {fg} = L.layerGroup().addTo(map);")
             js_parts.append(f"L.polyline({pts_json}, {{color:'{c}', weight:5}}).addTo({fg});")
+            js_parts.append(f"L.polyline({pts_json}, {{color:'#bae6fd', weight:2.5, dashArray:'10,14', opacity:0.85, className:'route-flow-dash'}}).addTo({fg});")
             for p_i, p in enumerate(v["paradas"], start=1):
                 js_parts.append(
                     f"pin({p['lat']}, {p['lon']}, '{v['viaje_num']}.{p_i}', '{c}', {json.dumps(p['nombre'] + ' (' + p['condicion'] + ')')}).addTo({fg});"
@@ -644,6 +1008,7 @@ def api_mapa_ruta(route_key: str):
         "overlays['Ruta sin filtro'] = fgComp;",
         f"const fgSeg = L.layerGroup().addTo(map);",
         f"L.polyline({json.dumps(r['coords_seguro'])}, {{color:'#1d4ed8', weight:6}}).bindTooltip('Ruta Segura').addTo(fgSeg);",
+        f"L.polyline({json.dumps(r['coords_seguro'])}, {{color:'#7dd3fc', weight:2.8, dashArray:'10,14', opacity:0.9, className:'route-flow-dash'}}).addTo(fgSeg);",
     ]
     if r.get("coords_escape"):
         js_parts.append(f"L.polyline({json.dumps(r['coords_escape'])}, {{color:'#db2777', weight:5}}).bindTooltip('Salida zona lahar').addTo(fgSeg);")

@@ -36,9 +36,14 @@ flowchart TD
 |---|---|---|
 | 🧠 **Normativa** | `consultar_normativa` | RAG sobre `01_Protocolo_Evacuacion_Lahares.txt` y `02_Plan_Brigadas_Comunitarias.txt` (20 secciones), citas obligatorias y abstención `"No tengo esa información"` + ECU 911. |
 | 📍 **Lugares** | `buscar_lugar_seguro`, `ubicar_referencia_chillos` | Chroma sobre 30 fichas reales (`LATITUD`/`LONGITUD` solo en metadata), mitigación de typos y desambiguación ($\Delta < 0.05$). |
-| 🗺️ **Rutas** | `ruta_evacuacion`, `ruta_brigada` | Dijkstra multi-destino evitando `nam == "Cotopaxi"`, escape desde zona de lahar hacia la componente conexa principal, empaquetado de brigada multi-viaje y mapas comparativos Folium. |
+| 🗺️ **Rutas** | `ruta_evacuacion`, `ruta_brigada` | Dijkstra multi-destino evitando `nam == "Cotopaxi"`, escape desde zona de lahar hacia la componente conexa principal, empaquetado de brigada multi-viaje y mapas comparativos Esri/Folium. |
 | 🖼️ **Multimodal** | `analizar_lista_brigada` | Lectura de `lista_brigada_conocoto.png` con Few-Shot JSON + Pydantic + sanitización anti-inyección, detectando el teléfono faltante de Teresa Ayala. |
 | ✍️ **Acción** | `registrar_evacuado`, `consultar_cupos`, `generar_reporte_brigada` | Validación estricta de los 6 campos obligatorios (Sec. 8), descuento atómico de cupos en vivo (`cupos_vivos.json`), bloqueo cuando un destino se llena y reporte cada 15 min (Sec. 10). |
+
+### Modos Operativos de la Interfaz Web (`web/` y `vercel_app/`)
+- **🆘 Soy Ciudadano:** Pantalla simplificada para celular con **GPS en vivo** (`navigator.geolocation.watchPosition`), salida segura sin tecnicismos, botón de **alerta SOS** con pin rojo en el mapa del brigadista y autoreporte **"Estoy a salvo"**.
+- **🔍 Buscar Familiar:** Directorio en tiempo real de evacuados (`A SALVO`, `EN CAMINO`, `SOS ACTIVO`) con protección de privacidad (sin exponer teléfonos ni direcciones exactas).
+- **🚑 Soy Brigadista / COE:** Mapa táctico a pantalla completa con capas **Esri sin API key** (`Oscuro`, `Calle`, `Satélite`), 4 escenarios visuales del Cotopaxi según nivel de alerta, vehículo animado con ETA en vivo, simulador ilustrativo de ventana de 60 min y bandeja SOS en tiempo real.
 
 ---
 

@@ -20,4 +20,5 @@ venv/
 # Datos generados y caché pesado
 outputs/chroma_db/
 outputs/mapas/*.html
+outputs/backup_*/
 .ipynb_checkpoints/

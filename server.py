@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime
 import json
 import os
 import sys
+import unicodedata
 from pathlib import Path
 
 import folium
@@ -163,6 +165,21 @@ def mapa_inicial():
     return HTMLResponse(content=m.get_root().render())
 
 
+@app.get("/api/mapa-datos")
+def api_mapa_datos():
+    gis = get_gis_engine()
+    bundle_path = PROJECT_ROOT / "vercel_app" / "api" / "data" / "vercel_bundle.json"
+    rutas_reales = {}
+    if bundle_path.exists():
+        rutas_reales = json.loads(bundle_path.read_text(encoding="utf-8")).get("rutas_reales", {})
+    return {
+        "cotopaxi_geojson": gis.cotopaxi_gdf.__geo_interface__,
+        "puntos_locales": _cupos_locales_resumen(),
+        "rutas_reales": rutas_reales,
+        "aviso_academico": AVISO_ACADEMICO,
+    }
+
+
 def _empaquetar_respuesta_chat(res: dict) -> dict:
     mapa_path = res.get("mapa_html")
     mapa_url = None
@@ -233,9 +250,141 @@ def api_cupos():
     }
 
 
+_LIVE_STATE: dict = {
+    "version": 1,
+    "alert_level": "normal",
+    "lahar_minutes": 0,
+    "last_event": "Sistema iniciado",
+    "client_id": "init",
+}
+
+
+def _norm_srv(txt: str) -> str:
+    s = unicodedata.normalize("NFKD", str(txt).strip().lower())
+    return "".join(c for c in s if not unicodedata.combining(c))
+
+
+def _personas_iniciales_srv() -> list[dict]:
+    hora = datetime.now().strftime("%H:%M")
+    return [
+        {
+            "id": "sim_01",
+            "nombre": "Teresa Ayala",
+            "cantidad": 1,
+            "silla_ruedas": True,
+            "estado": "EN_CAMINO",
+            "punto_seguro_id": "PS-11",
+            "punto_seguro_nombre": "Parque La Moya",
+            "sector": "Conocoto (Simulacro)",
+            "lat": -0.2952,
+            "lon": -78.4748,
+            "hora_actualizacion": hora,
+            "responsable": "Brigada Conocoto #1",
+        },
+        {
+            "id": "sim_02",
+            "nombre": "Familia Paredes",
+            "cantidad": 3,
+            "silla_ruedas": False,
+            "estado": "A_SALVO",
+            "punto_seguro_id": "PS-28",
+            "punto_seguro_nombre": "Parque la Armenia",
+            "sector": "Puente 3 / Armenia (Simulacro)",
+            "lat": -0.2702,
+            "lon": -78.4703,
+            "hora_actualizacion": hora,
+            "responsable": "Autoreporte verificado",
+        },
+    ]
+
+
+_PERSONAS_SRV: list[dict] = _personas_iniciales_srv()
+
+
+def _resumen_personas_srv() -> dict:
+    return {
+        "a_salvo": sum(int(p.get("cantidad", 1)) for p in _PERSONAS_SRV if p.get("estado") == "A_SALVO"),
+        "en_camino": sum(int(p.get("cantidad", 1)) for p in _PERSONAS_SRV if p.get("estado") == "EN_CAMINO"),
+        "sos_activos": sum(1 for p in _PERSONAS_SRV if p.get("estado") == "SOS_PENDIENTE"),
+        "total_registros": len(_PERSONAS_SRV),
+    }
+
+
+def _sos_activos_srv() -> list[dict]:
+    activos = [p for p in _PERSONAS_SRV if p.get("estado") in ("SOS_PENDIENTE", "EN_CAMINO")]
+    activos.sort(key=lambda x: (0 if x.get("estado") == "SOS_PENDIENTE" else 1, 0 if x.get("silla_ruedas") else 1))
+    return activos
+
+
+def _vista_publica_srv(p: dict) -> dict:
+    return {
+        "id": p["id"],
+        "nombre": p["nombre"],
+        "cantidad": p.get("cantidad", 1),
+        "silla_ruedas": bool(p.get("silla_ruedas", False)),
+        "estado": p["estado"],
+        "punto_seguro_id": p.get("punto_seguro_id") or "",
+        "punto_seguro_nombre": p.get("punto_seguro_nombre") or "Pendiente de asignación",
+        "sector": p.get("sector") or "Valle de los Chillos",
+        "hora_actualizacion": p.get("hora_actualizacion") or "",
+        "responsable": p.get("responsable") or "COE Ruta Segura",
+    }
+
+
+class LiveEventRequest(BaseModel):
+    alert_level: str | None = None
+    lahar_minutes: int | None = None
+    event_msg: str = "Actualización COE"
+    client_id: str = "web"
+
+
+class SosRequest(BaseModel):
+    nombre: str
+    cantidad: int = 1
+    silla_ruedas: bool = False
+    lat: float = -0.29356
+    lon: float = -78.47892
+    sector: str = "Zona Cero / Valle de los Chillos"
+    client_id: str = "citizen"
+
+
+class EstoyASalvoRequest(BaseModel):
+    nombre: str
+    cantidad: int = 1
+    punto_seguro_id: str = "PS-11"
+    responsable: str = "Autoreporte ciudadano"
+    client_id: str = "citizen"
+
+
+class SosEstadoRequest(BaseModel):
+    estado: str
+    punto_seguro_id: str = "PS-11"
+    brigadista: str = "Brigada COE"
+    client_id: str = "brigada"
+
+
+def _bump_live_state(event_msg: str, client_id: str = "srv", alert_level: str | None = None, lahar_minutes: int | None = None) -> dict:
+    _LIVE_STATE["version"] += 1
+    if alert_level in ("normal", "amarilla", "naranja", "roja"):
+        _LIVE_STATE["alert_level"] = alert_level
+    if lahar_minutes is not None:
+        _LIVE_STATE["lahar_minutes"] = max(0, min(60, int(lahar_minutes)))
+    _LIVE_STATE["last_event"] = event_msg
+    _LIVE_STATE["client_id"] = client_id
+    return {
+        **_LIVE_STATE,
+        "cupos_locales": _cupos_locales_resumen(),
+        "sos_lista": _sos_activos_srv(),
+        "personas_publicas": [_vista_publica_srv(p) for p in _PERSONAS_SRV],
+        "resumen_personas": _resumen_personas_srv(),
+        "backend": "realtime-memory",
+    }
+
+
 @app.post("/api/simular-llenado")
 def api_simular_llenado(req: SimularLlenadoRequest):
     actualizado = simular_llenado_punto(req.punto_id, cupo_restante=req.cupo_restante)
+    _bump_live_state(f"{req.punto_id} actualizado a {actualizado['cupo_disponible']} cupos")
     return {
         "ok": True,
         "actualizado": actualizado,
@@ -245,10 +394,115 @@ def api_simular_llenado(req: SimularLlenadoRequest):
 
 @app.post("/api/reiniciar")
 def api_reiniciar(req: ReiniciarRequest):
+    global _PERSONAS_SRV
     reiniciar_simulacion(limpiar_registro=req.limpiar_registro)
+    _PERSONAS_SRV = _personas_iniciales_srv()
+    _bump_live_state("Simulación y cupos reiniciados", alert_level="normal", lahar_minutes=0)
     return {
         "ok": True,
         "cupos_locales": _cupos_locales_resumen(),
+    }
+
+
+@app.get("/api/live-state")
+def api_live_state():
+    return {
+        **_LIVE_STATE,
+        "cupos_locales": _cupos_locales_resumen(),
+        "sos_lista": _sos_activos_srv(),
+        "personas_publicas": [_vista_publica_srv(p) for p in _PERSONAS_SRV],
+        "resumen_personas": _resumen_personas_srv(),
+        "backend": "realtime-memory",
+    }
+
+
+@app.post("/api/live-event")
+def api_live_event(req: LiveEventRequest):
+    return _bump_live_state(
+        req.event_msg,
+        client_id=req.client_id,
+        alert_level=req.alert_level,
+        lahar_minutes=req.lahar_minutes,
+    )
+
+
+@app.post("/api/sos")
+def api_crear_sos(req: SosRequest):
+    if not req.nombre.strip():
+        raise HTTPException(status_code=400, detail="Por favor escribe tu nombre.")
+    item = {
+        "id": f"sos_{datetime.now().strftime('%H%M%S')}_{len(_PERSONAS_SRV) + 1}",
+        "nombre": req.nombre.strip(),
+        "cantidad": max(1, int(req.cantidad)),
+        "silla_ruedas": bool(req.silla_ruedas),
+        "estado": "SOS_PENDIENTE",
+        "punto_seguro_id": "PS-11",
+        "punto_seguro_nombre": "Parque La Moya",
+        "sector": req.sector,
+        "lat": float(req.lat),
+        "lon": float(req.lon),
+        "hora_actualizacion": datetime.now().strftime("%H:%M"),
+        "responsable": "Esperando brigada",
+    }
+    _PERSONAS_SRV.insert(0, item)
+    _bump_live_state(f"🆘 SOS recibido: {item['nombre']}", client_id=req.client_id, alert_level="roja")
+    return {"ok": True, "sos": item}
+
+
+@app.post("/api/estoy-a-salvo")
+def api_estoy_a_salvo(req: EstoyASalvoRequest):
+    if not req.nombre.strip():
+        raise HTTPException(status_code=400, detail="Escribe tu nombre.")
+    cupos = cargar_cupos()
+    pid = req.punto_seguro_id if req.punto_seguro_id in cupos else "PS-11"
+    ps = cupos[pid]
+    item = {
+        "id": f"salvo_{datetime.now().strftime('%H%M%S')}_{len(_PERSONAS_SRV) + 1}",
+        "nombre": req.nombre.strip(),
+        "cantidad": max(1, int(req.cantidad)),
+        "silla_ruedas": False,
+        "estado": "A_SALVO",
+        "punto_seguro_id": pid,
+        "punto_seguro_nombre": ps["nombre"],
+        "sector": ps["nombre"],
+        "lat": ps["lat"],
+        "lon": ps["lon"],
+        "hora_actualizacion": datetime.now().strftime("%H:%M"),
+        "responsable": req.responsable,
+    }
+    _PERSONAS_SRV.insert(0, item)
+    _bump_live_state(f"✅ {item['nombre']} reportado A SALVO en {ps['nombre']}", client_id=req.client_id)
+    return {"ok": True, "persona": _vista_publica_srv(item), "cupos_locales": _cupos_locales_resumen()}
+
+
+@app.post("/api/sos/{sos_id}/estado")
+def api_actualizar_sos(sos_id: str, req: SosEstadoRequest):
+    item = next((p for p in _PERSONAS_SRV if p["id"] == sos_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="SOS no encontrado.")
+    cupos = cargar_cupos()
+    pid = req.punto_seguro_id if req.punto_seguro_id in cupos else "PS-11"
+    ps = cupos[pid]
+    item["estado"] = req.estado.upper()
+    item["punto_seguro_id"] = pid
+    item["punto_seguro_nombre"] = ps["nombre"]
+    item["hora_actualizacion"] = datetime.now().strftime("%H:%M")
+    item["responsable"] = req.brigadista
+    _bump_live_state(f"{item['estado']}: {item['nombre']} ({ps['nombre']})", client_id=req.client_id)
+    return {"ok": True, "persona": _vista_publica_srv(item), "sos_lista": _sos_activos_srv(), "cupos_locales": _cupos_locales_resumen()}
+
+
+@app.get("/api/buscar-familiar")
+def api_buscar_familiar(q: str = ""):
+    qn = _norm_srv(q)
+    lista = [_vista_publica_srv(p) for p in _PERSONAS_SRV]
+    if qn:
+        lista = [p for p in lista if qn in _norm_srv(p["nombre"]) or qn in _norm_srv(p["sector"]) or qn in _norm_srv(p["punto_seguro_nombre"])]
+    return {
+        "query": q,
+        "resultados": lista,
+        "resumen": _resumen_personas_srv(),
+        "aviso_privacidad": "Por seguridad, no se muestran teléfonos ni direcciones exactas; solo estado, punto seguro y hora.",
     }
 
 

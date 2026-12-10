@@ -161,6 +161,12 @@ def agregar_capas_base(mapa: folium.Map) -> None:
 def _inyectar_banner_academico(mapa: folium.Map) -> None:
     aviso_html = html_lib.escape(AVISO_ACADEMICO)
     banner = f"""
+    <style>
+      @keyframes routeFlowAnim {{ to {{ stroke-dashoffset: -48; }} }}
+      @keyframes laharPulseAnim {{ 0%, 100% {{ fill-opacity: 0.24; }} 50% {{ fill-opacity: 0.38; }} }}
+      .route-flow-dash {{ animation: routeFlowAnim 1.3s linear infinite; pointer-events: none; }}
+      .lahar-zone-pulse {{ animation: laharPulseAnim 2.8s ease-in-out infinite; }}
+    </style>
     <div style="position:fixed;bottom:12px;left:12px;right:12px;z-index:9999;
                 background:rgba(15,23,42,0.92);color:#fef08a;padding:8px 14px;
                 border-radius:8px;font-family:Arial,sans-serif;font-size:12px;
@@ -194,6 +200,7 @@ def _agregar_capa_cotopaxi(gis, mapa: folium.Map) -> None:
             "fillColor": "#ef4444",
             "weight": 2,
             "fillOpacity": 0.32,
+            "className": "lahar-zone-pulse",
         },
         tooltip=folium.GeoJsonTooltip(fields=["taz", "nam"], aliases=["Tipo:", "Volcán:"]),
     ).add_to(capa)
@@ -251,6 +258,14 @@ def _generar_mapa_evacuacion(
         color="#1d4ed8",
         tooltip=f"Ruta segura hacia {destino['nombre']}",
     ).add_to(fg_seg)
+    folium.PolyLine(
+        coords_seguro,
+        weight=2.8,
+        color="#7dd3fc",
+        opacity=0.9,
+        dash_array="10, 14",
+        class_name="route-flow-dash",
+    ).add_to(fg_seg)
     _marcador_numerado(
         origen_lat, origen_lon, "1", "#0f172a", f"Origen: {origen_nombre}", origen_nombre
     ).add_to(fg_seg)
@@ -305,6 +320,14 @@ def _generar_mapa_brigada(
             weight=5,
             color=color,
             tooltip=f"Viaje {v['viaje_num']} ({v['distancia_km']} km, {v['tiempo_total_min']} min)",
+        ).add_to(fg)
+        folium.PolyLine(
+            v["coords_ruta"],
+            weight=2.5,
+            color="#bae6fd",
+            opacity=0.85,
+            dash_array="10, 14",
+            class_name="route-flow-dash",
         ).add_to(fg)
 
         for p_idx, p in enumerate(v["paradas"], start=1):
