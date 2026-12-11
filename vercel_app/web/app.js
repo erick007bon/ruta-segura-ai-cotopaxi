@@ -105,9 +105,17 @@ const pillThread = document.getElementById("pillThread");
 const heroIntro = document.getElementById("heroIntro");
 const heroParallax = document.getElementById("heroParallax");
 const appShell = document.getElementById("appShell");
+const viewOps = document.getElementById("view-ops");
 const chatDock = document.getElementById("chatDock");
 const btnShowChat = document.getElementById("btnShowChat");
 const vehicleHud = document.getElementById("vehicleHud");
+
+function setMobileSheet(name) {
+  if (!viewOps) return;
+  const next = name || "none";
+  viewOps.dataset.sheet = next;
+  if (next === "none" && liveMap) setTimeout(() => liveMap.invalidateSize(), 180);
+}
 
 /* ═══════════════════════════════════════════════════════════════════
    1. AMBIENTE COTOPAXI (4 NIVELES DE ALERTA + PARTÍCULAS + HERO)
@@ -205,10 +213,11 @@ function openHero() {
 function closeHero() {
   heroIntro.classList.add("is-hidden");
   appShell.classList.remove("is-behind");
+  setMobileSheet("none");
   if (liveMap) setTimeout(() => liveMap.invalidateSize(), 260);
 }
 
-if (heroIntro && heroParallax) {
+if (heroIntro && heroParallax && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
   heroIntro.addEventListener("mousemove", (e) => {
     const dx = (e.clientX / window.innerWidth - 0.5) * -14;
     const dy = (e.clientY / window.innerHeight - 0.5) * -10;
@@ -218,6 +227,7 @@ if (heroIntro && heroParallax) {
 }
 
 function switchTab(tabName) {
+  setMobileSheet("none");
   document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tabName}`));
   if (tabName === "ops" && liveMap) setTimeout(() => liveMap.invalidateSize(), 120);
@@ -225,6 +235,23 @@ function switchTab(tabName) {
   if (tabName === "audit") loadAuditTab();
   if (tabName === "finder") loadFamilyFinder();
 }
+
+document.querySelectorAll("[data-open-sheet]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.openSheet;
+    const current = viewOps?.dataset.sheet || "none";
+    setMobileSheet(current === target ? "none" : target);
+  });
+});
+document.querySelectorAll("[data-close-sheet]").forEach((btn) => {
+  btn.addEventListener("click", () => setMobileSheet("none"));
+});
+document.getElementById("mobileSheetBackdrop")?.addEventListener("click", () => setMobileSheet("none"));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && viewOps?.dataset.sheet && viewOps.dataset.sheet !== "none") {
+    setMobileSheet("none");
+  }
+});
 
 document.getElementById("btnEnterCitizen")?.addEventListener("click", () => {
   switchTab("citizen");
@@ -346,6 +373,7 @@ document.querySelectorAll(".base-btn").forEach((btn) => {
 
 const btnClickMode = document.getElementById("btnClickMode");
 const btnBlockMode = document.getElementById("btnBlockMode");
+const btnMobBlock = document.getElementById("btnMobBlock");
 const btnClearBlocks = document.getElementById("btnClearBlocks");
 
 btnClickMode?.addEventListener("click", () => {
@@ -353,6 +381,7 @@ btnClickMode?.addEventListener("click", () => {
   if (clickToLocateEnabled && blockModeEnabled) {
     blockModeEnabled = false;
     btnBlockMode?.classList.remove("active");
+    btnMobBlock?.classList.remove("active");
   }
   btnClickMode.classList.toggle("active", clickToLocateEnabled);
   btnClickMode.textContent = clickToLocateEnabled ? "📍 Clic: Evacuar aquí" : "📍 Clic en mapa: Pausado";
@@ -361,13 +390,14 @@ btnClickMode?.addEventListener("click", () => {
 btnBlockMode?.addEventListener("click", () => {
   blockModeEnabled = !blockModeEnabled;
   btnBlockMode.classList.toggle("active", blockModeEnabled);
+  btnMobBlock?.classList.toggle("active", blockModeEnabled);
   if (blockModeEnabled) {
     clickToLocateEnabled = false;
     if (btnClickMode) {
       btnClickMode.classList.remove("active");
       btnClickMode.textContent = "📍 Clic en mapa: Pausado";
     }
-    showToast("🚧 Modo bloqueo activo: haz clic sobre una calle o puente para cerrarlo.");
+    showToast("🚧 Modo bloqueo activo: toca una calle o puente para cerrarlo.");
   } else {
     clickToLocateEnabled = true;
     if (btnClickMode) {
@@ -375,6 +405,12 @@ btnBlockMode?.addEventListener("click", () => {
       btnClickMode.textContent = "📍 Clic: Evacuar aquí";
     }
   }
+});
+
+btnMobBlock?.addEventListener("click", () => btnBlockMode?.click());
+document.getElementById("btnMobAutoDrill")?.addEventListener("click", () => {
+  setMobileSheet("none");
+  startAutoDrill();
 });
 
 btnClearBlocks?.addEventListener("click", clearAllBlockages);
@@ -432,6 +468,7 @@ function renderSafePointsOnMap(puntos) {
       }),
     })
       .bindTooltip(tipHtml, { className: "ps-glass-tip", direction: "top", offset: [0, -12] })
+      .bindPopup(tipHtml, { className: "ps-glass-tip" })
       .addTo(safePointsLayer);
   }
 }
@@ -557,125 +594,152 @@ function renderVehicleAtProgress() {
   }
 }
 
-function displayRouteKey(routeKey, brigadeTripIdx = 0) {
-  if (!mapDataCache?.rutas_reales || !mapDataCache.rutas_reales[routeKey]) return;
+function renderBrigadeRoute(r, brigadeTripIdx = 0, downloadUrl = "/api/mapa-ruta/brigada_oficial") {
+  if (!r?.viajes?.length || !liveMap || !activeRouteLayer) return;
   stopVehicleAnim();
   activeRouteLayer.clearLayers();
+  const tripPills = document.getElementById("tripPills");
+  tripPills.innerHTML = "";
+  vehAnim.isBrigade = true;
+  vehAnim.brigadeData = r;
+  vehAnim.brigadeTripIdx = brigadeTripIdx;
+  const colores = ["#2563eb", "#10b981", "#a855f7"];
+
+  tripPills.classList.remove("hidden");
+  r.viajes.forEach((v, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `trip-pill ${i === brigadeTripIdx ? "active" : ""}`;
+    b.textContent = `V${v.viaje_num}`;
+    b.addEventListener("click", () => renderBrigadeRoute(r, i, downloadUrl));
+    tripPills.appendChild(b);
+
+    const c = colores[i % colores.length];
+    L.polyline(v.coords_ruta, {
+      color: c, weight: i === brigadeTripIdx ? 5.5 : 3, opacity: i === brigadeTripIdx ? 0.95 : 0.35,
+    }).addTo(activeRouteLayer);
+    if (i === brigadeTripIdx) {
+      L.polyline(v.coords_ruta, {
+        color: "#bae6fd", weight: 2.6, dashArray: "10, 14", opacity: 0.92, className: "route-flow-dash",
+      }).addTo(activeRouteLayer);
+    }
+  });
+
+  const viaje = r.viajes[brigadeTripIdx];
+  const cumRuta = buildCumDist(viaje.coords_ruta);
+  const stopMarkers = [];
+  const stopFractions = [];
+  viaje.paradas.forEach((p, idx) => {
+    const m = L.marker([p.lat, p.lon], {
+      icon: L.divIcon({
+        className: "",
+        html: `<div class="map-pin" style="background:${colores[brigadeTripIdx % colores.length]}">${viaje.viaje_num}.${idx + 1}</div>`,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      }),
+    })
+      .bindTooltip(`Parada ${viaje.viaje_num}.${idx + 1}: ${escapeHtml(p.nombre)} (${escapeHtml(p.condicion)})`, { className: "ps-glass-tip" })
+      .addTo(activeRouteLayer);
+    stopMarkers.push(m);
+    stopFractions.push(computeProjectionFraction([p.lat, p.lon], viaje.coords_ruta, cumRuta));
+  });
+
+  vehAnim.coords = viaje.coords_ruta;
+  vehAnim.cumDist = cumRuta;
+  vehAnim.totalDistKm = Number(viaje.distancia_km);
+  vehAnim.totalMin = Number(viaje.tiempo_total_min);
+  vehAnim.stopMarkers = stopMarkers;
+  vehAnim.stopFractions = stopFractions;
+  vehAnim.marker = L.marker(viaje.coords_ruta[0], {
+    icon: L.divIcon({ className: "", html: `<div class="vehicle-pin">🚑</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }),
+    zIndexOffset: 900,
+  }).addTo(activeRouteLayer);
+
+  document.getElementById("vehKicker").textContent = `BRIGADA · VIAJE ${viaje.viaje_num} DE ${r.viajes.length} (${viaje.personas} pers.)`;
+  document.getElementById("vehRouteName").textContent = `→ ${viaje.destino.nombre}`;
+  activeMapLabel.textContent = `Brigada Viaje ${viaje.viaje_num} · ${viaje.distancia_km} km`;
+  liveMap.fitBounds(L.latLngBounds(viaje.coords_ruta).pad(0.18));
+
+  vehicleHud.classList.remove("hidden");
+  if (downloadUrl) {
+    btnDownloadMap.href = downloadUrl;
+    btnDownloadMap.download = downloadUrl.split("/").pop() || "brigada.html";
+    btnDownloadMap.classList.remove("hidden");
+  } else {
+    btnDownloadMap.classList.add("hidden");
+  }
+
+  vehAnim.progress = 0;
+  vehAnim.lastTs = 0;
+  vehAnim.playing = true;
+  document.getElementById("btnVehPlay").textContent = "⏸ Pausar";
+  renderVehicleAtProgress();
+  vehAnim.rafId = requestAnimationFrame(updateVehicleFrame);
+}
+
+function displayRouteKey(routeKey, brigadeTripIdx = 0, downloadUrl = null) {
+  if (!mapDataCache?.rutas_reales || !mapDataCache.rutas_reales[routeKey]) return;
   const r = mapDataCache.rutas_reales[routeKey];
+  const dl = downloadUrl || `/api/mapa-ruta/${routeKey}`;
+  if (routeKey === "brigada_oficial") {
+    renderBrigadeRoute(r, brigadeTripIdx, dl);
+    return;
+  }
+
+  stopVehicleAnim();
+  activeRouteLayer.clearLayers();
   const tripPills = document.getElementById("tripPills");
   tripPills.innerHTML = "";
   tripPills.classList.add("hidden");
 
-  if (routeKey === "brigada_oficial") {
-    vehAnim.isBrigade = true;
-    vehAnim.brigadeData = r;
-    vehAnim.brigadeTripIdx = brigadeTripIdx;
-    const colores = ["#2563eb", "#10b981", "#a855f7"];
-
-    tripPills.classList.remove("hidden");
-    r.viajes.forEach((v, i) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = `trip-pill ${i === brigadeTripIdx ? "active" : ""}`;
-      b.textContent = `V${v.viaje_num}`;
-      b.addEventListener("click", () => displayRouteKey("brigada_oficial", i));
-      tripPills.appendChild(b);
-
-      const c = colores[i % colores.length];
-      L.polyline(v.coords_ruta, {
-        color: c, weight: i === brigadeTripIdx ? 5.5 : 3, opacity: i === brigadeTripIdx ? 0.95 : 0.35,
-      }).addTo(activeRouteLayer);
-      if (i === brigadeTripIdx) {
-        L.polyline(v.coords_ruta, {
-          color: "#bae6fd", weight: 2.6, dashArray: "10, 14", opacity: 0.92, className: "route-flow-dash",
-        }).addTo(activeRouteLayer);
-      }
-    });
-
-    const viaje = r.viajes[brigadeTripIdx];
-    const cumRuta = buildCumDist(viaje.coords_ruta);
-    const stopMarkers = [];
-    const stopFractions = [];
-    viaje.paradas.forEach((p, idx) => {
-      const m = L.marker([p.lat, p.lon], {
-        icon: L.divIcon({
-          className: "",
-          html: `<div class="map-pin" style="background:${colores[brigadeTripIdx % colores.length]}">${viaje.viaje_num}.${idx + 1}</div>`,
-          iconSize: [28, 28],
-          iconAnchor: [14, 14],
-        }),
-      })
-        .bindTooltip(`Parada ${viaje.viaje_num}.${idx + 1}: ${escapeHtml(p.nombre)} (${escapeHtml(p.condicion)})`, { className: "ps-glass-tip" })
-        .addTo(activeRouteLayer);
-      stopMarkers.push(m);
-      stopFractions.push(computeProjectionFraction([p.lat, p.lon], viaje.coords_ruta, cumRuta));
-    });
-
-    vehAnim.coords = viaje.coords_ruta;
-    vehAnim.cumDist = cumRuta;
-    vehAnim.totalDistKm = Number(viaje.distancia_km);
-    vehAnim.totalMin = Number(viaje.tiempo_total_min);
-    vehAnim.stopMarkers = stopMarkers;
-    vehAnim.stopFractions = stopFractions;
-    vehAnim.marker = L.marker(viaje.coords_ruta[0], {
-      icon: L.divIcon({ className: "", html: `<div class="vehicle-pin">🚑</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }),
-      zIndexOffset: 900,
-    }).addTo(activeRouteLayer);
-
-    document.getElementById("vehKicker").textContent = `BRIGADA · VIAJE ${viaje.viaje_num} DE ${r.viajes.length} (${viaje.personas} pers.)`;
-    document.getElementById("vehRouteName").textContent = `→ ${viaje.destino.nombre}`;
-    activeMapLabel.textContent = `Brigada Viaje ${viaje.viaje_num} · ${viaje.distancia_km} km`;
-    liveMap.fitBounds(L.latLngBounds(viaje.coords_ruta).pad(0.18));
-  } else {
-    vehAnim.isBrigade = false;
-    const escCoords = r.coords_escape || [];
-    const segCoords = r.coords_seguro || [];
-    const fullCoords = escCoords.length && segCoords.length ? [...escCoords, ...segCoords.slice(1)] : (escCoords.length ? escCoords : segCoords);
-    if (r.coords_completo?.length) {
-      L.polyline(r.coords_completo, {
-        color: "#ea580c", weight: 4, dashArray: "8, 6", opacity: 0.85,
-      }).bindTooltip("Ruta sin filtro (cruza zona de lahar)").addTo(activeRouteLayer);
-    }
-    if (r.coords_escape?.length) {
-      L.polyline(r.coords_escape, {
-        color: "#ec4899", weight: 5.5,
-      }).bindTooltip("Paso 1: Escape inmediato fuera de lahar").addTo(activeRouteLayer);
-    }
-    L.polyline(r.coords_seguro, { color: "#1d4ed8", weight: 6 }).addTo(activeRouteLayer);
-    L.polyline(r.coords_seguro, {
-      color: "#7dd3fc", weight: 2.8, dashArray: "10, 14", opacity: 0.92, className: "route-flow-dash",
-    }).addTo(activeRouteLayer);
-
-    const origMarker = L.marker([r.origen.lat, r.origen.lon], {
-      icon: L.divIcon({ className: "", html: `<div class="map-pin" style="background:#0f172a">1</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
-    }).bindTooltip(`Origen: ${r.origen.nombre}`, { className: "ps-glass-tip" }).addTo(activeRouteLayer);
-
-    const destMarker = L.marker([r.destino.lat, r.destino.lon], {
-      icon: L.divIcon({ className: "", html: `<div class="map-pin" style="background:#15803d">F</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
-    }).bindTooltip(`Destino Seguro: ${r.destino.nombre}`, { className: "ps-glass-tip" }).addTo(activeRouteLayer);
-
-    vehAnim.coords = fullCoords;
-    vehAnim.cumDist = buildCumDist(fullCoords);
-    vehAnim.totalDistKm = Number(r.distancia_km);
-    vehAnim.totalMin = Number(r.tiempo_min);
-    vehAnim.stopMarkers = [origMarker, destMarker];
-    vehAnim.stopFractions = [0.02, 0.98];
-    const emoji = routeKey === "conocoto_silla" ? "♿" : "🚶";
-    vehAnim.marker = L.marker(fullCoords[0], {
-      icon: L.divIcon({ className: "", html: `<div class="vehicle-pin">${emoji}</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }),
-      zIndexOffset: 900,
-    }).addTo(activeRouteLayer);
-
-    document.getElementById("vehKicker").textContent = r.en_zona_amenaza ? "🚨 ESCAPE DE ZONA DE LAHAR" : "RUTA SEGURA VERIFICADA";
-    document.getElementById("vehRouteName").textContent = `${r.origen.nombre} → ${r.destino.nombre}`;
-    activeMapLabel.textContent = `Ruta segura: ${r.destino.nombre} (${r.distancia_km} km)`;
-    liveMap.fitBounds(L.latLngBounds(fullCoords).pad(0.22));
-    if (r.en_zona_amenaza) setAlertLevel("roja");
+  vehAnim.isBrigade = false;
+  const escCoords = r.coords_escape || [];
+  const segCoords = r.coords_seguro || [];
+  const fullCoords = escCoords.length && segCoords.length ? [...escCoords, ...segCoords.slice(1)] : (escCoords.length ? escCoords : segCoords);
+  if (r.coords_completo?.length) {
+    L.polyline(r.coords_completo, {
+      color: "#ea580c", weight: 4, dashArray: "8, 6", opacity: 0.85,
+    }).bindTooltip("Ruta sin filtro (cruza zona de lahar)").addTo(activeRouteLayer);
   }
+  if (r.coords_escape?.length) {
+    L.polyline(r.coords_escape, {
+      color: "#ec4899", weight: 5.5,
+    }).bindTooltip("Paso 1: Escape inmediato fuera de lahar").addTo(activeRouteLayer);
+  }
+  L.polyline(r.coords_seguro, { color: "#1d4ed8", weight: 6 }).addTo(activeRouteLayer);
+  L.polyline(r.coords_seguro, {
+    color: "#7dd3fc", weight: 2.8, dashArray: "10, 14", opacity: 0.92, className: "route-flow-dash",
+  }).addTo(activeRouteLayer);
+
+  const origMarker = L.marker([r.origen.lat, r.origen.lon], {
+    icon: L.divIcon({ className: "", html: `<div class="map-pin" style="background:#0f172a">1</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
+  }).bindTooltip(`Origen: ${r.origen.nombre}`, { className: "ps-glass-tip" }).addTo(activeRouteLayer);
+
+  const destMarker = L.marker([r.destino.lat, r.destino.lon], {
+    icon: L.divIcon({ className: "", html: `<div class="map-pin" style="background:#15803d">F</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
+  }).bindTooltip(`Destino Seguro: ${r.destino.nombre}`, { className: "ps-glass-tip" }).addTo(activeRouteLayer);
+
+  vehAnim.coords = fullCoords;
+  vehAnim.cumDist = buildCumDist(fullCoords);
+  vehAnim.totalDistKm = Number(r.distancia_km);
+  vehAnim.totalMin = Number(r.tiempo_min);
+  vehAnim.stopMarkers = [origMarker, destMarker];
+  vehAnim.stopFractions = [0.02, 0.98];
+  const emoji = routeKey === "conocoto_silla" ? "♿" : "🚶";
+  vehAnim.marker = L.marker(fullCoords[0], {
+    icon: L.divIcon({ className: "", html: `<div class="vehicle-pin">${emoji}</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }),
+    zIndexOffset: 900,
+  }).addTo(activeRouteLayer);
+
+  document.getElementById("vehKicker").textContent = r.en_zona_amenaza ? "🚨 ESCAPE DE ZONA DE LAHAR" : "RUTA SEGURA VERIFICADA";
+  document.getElementById("vehRouteName").textContent = `${r.origen.nombre} → ${r.destino.nombre}`;
+  activeMapLabel.textContent = `Ruta segura: ${r.destino.nombre} (${r.distancia_km} km)`;
+  liveMap.fitBounds(L.latLngBounds(fullCoords).pad(0.22));
+  if (r.en_zona_amenaza) setAlertLevel("roja");
 
   vehicleHud.classList.remove("hidden");
-  btnDownloadMap.href = `/api/mapa-ruta/${routeKey}`;
-  btnDownloadMap.download = `${routeKey}.html`;
+  btnDownloadMap.href = dl;
+  btnDownloadMap.download = dl.endsWith(".html") ? dl.split("/").pop() : `${routeKey}.html`;
   btnDownloadMap.classList.remove("hidden");
 
   vehAnim.progress = 0;
@@ -774,10 +838,12 @@ function buildCitizenRouteHtml(r) {
     `;
   }
   if (r.bloqueada_sin_alternativa) {
+    const title = r.sin_cupos ? "⚠️ SIN CUPOS EN PUNTOS SEGUROS" : "🚧 SIN RUTA PEATONAL DISPONIBLE";
+    const msg = r.error || "Todas las salidas hacia los puntos seguros quedaron bloqueadas.";
     return `
-      <div class="diag-pill en-lahar">🚧 SIN RUTA PEATONAL DISPONIBLE</div>
-      <div style="font-weight:700;margin-bottom:4px;">Todas las salidas hacia los puntos seguros quedaron bloqueadas.</div>
-      <div class="muted" style="margin-bottom:8px;">Quita un bloqueo vial o solicita rescate inmediato en la tarjeta 2 (SOS).</div>
+      <div class="diag-pill en-lahar">${title}</div>
+      <div style="font-weight:700;margin-bottom:4px;">${escapeHtml(msg)}</div>
+      <div class="muted" style="margin-bottom:8px;">${r.sin_cupos ? "Solicita orientación de emergencia o intenta tras liberar cupos." : "Quita un bloqueo vial o solicita rescate inmediato en la tarjeta 2 (SOS)."}</div>
       <button type="button" class="btn btn-danger-soft btn-sm" id="btnPrefillSosFromRoute">🆘 Solicitar rescate / brigada ahora</button>
     `;
   }
@@ -832,7 +898,7 @@ function buildCitizenRouteHtml(r) {
   `;
 }
 
-function renderDynamicRoute(r) {
+function renderDynamicRoute(r, downloadUrl = null) {
   if (!r || !liveMap || !activeRouteLayer) return;
   if (!r.en_cobertura) {
     showToast(r.error || "Fuera de cobertura del Valle de los Chillos.");
@@ -842,12 +908,17 @@ function renderDynamicRoute(r) {
     activeRouteLayer.clearLayers();
     stopVehicleAnim();
     vehicleHud.classList.add("hidden");
-    showToast("🚧 Todas las vías al refugio están bloqueadas.");
+    showToast(r.error || "🚧 Todas las vías al refugio están bloqueadas.");
     return;
   }
 
   stopVehicleAnim();
   activeRouteLayer.clearLayers();
+  const tripPills = document.getElementById("tripPills");
+  if (tripPills) {
+    tripPills.innerHTML = "";
+    tripPills.classList.add("hidden");
+  }
   vehAnim.isBrigade = false;
   vehAnim.brigadeData = null;
 
@@ -899,7 +970,13 @@ function renderDynamicRoute(r) {
   if (r.riesgo?.nivel === "EN_LAHAR" || r.requiere_vehiculo_brigada) setAlertLevel("roja");
 
   vehicleHud.classList.remove("hidden");
-  btnDownloadMap.classList.add("hidden");
+  if (downloadUrl) {
+    btnDownloadMap.href = downloadUrl;
+    btnDownloadMap.download = downloadUrl.split("/").pop() || "evacuacion.html";
+    btnDownloadMap.classList.remove("hidden");
+  } else {
+    btnDownloadMap.classList.add("hidden");
+  }
 
   vehAnim.progress = 0;
   vehAnim.lastTs = 0;
@@ -935,6 +1012,7 @@ async function calculateAndShowDynamicRoute(lat, lon, silla = false, { sourceLab
         box.innerHTML = buildCitizenRouteHtml(r);
         document.getElementById("btnCitizenViewMap")?.addEventListener("click", () => {
           switchTab("ops");
+          setMobileSheet("none");
           renderDynamicRoute(r);
         });
         document.getElementById("btnPrefillSosFromRoute")?.addEventListener("click", () => {
@@ -1007,7 +1085,10 @@ const LAHAR_CUM = buildCumDist(LAHAR_CORRIDOR_PATH);
 function renderLaharFront(minutesElapsed) {
   laharSim.minutesElapsed = Math.max(0, Math.min(60, Number(minutesElapsed)));
   const rem = 60 - laharSim.minutesElapsed;
-  document.getElementById("laharClock").textContent = `${String(rem).padStart(2, "0")}:00`;
+  const clockStr = `${String(rem).padStart(2, "0")}:00`;
+  document.getElementById("laharClock").textContent = clockStr;
+  const mobClock = document.getElementById("mobLaharClock");
+  if (mobClock) mobClock.textContent = clockStr;
   document.getElementById("laharSlider").value = String(laharSim.minutesElapsed);
 
   if (laharFrontLayer) laharFrontLayer.clearLayers();
@@ -1083,6 +1164,7 @@ document.getElementById("laharSlider")?.addEventListener("input", (e) => {
    4B. GPS REAL EN VIVO (navigator.geolocation.watchPosition)
    ═══════════════════════════════════════════════════════════════════ */
 const btnUseGps = document.getElementById("btnUseGps");
+const btnMobGps = document.getElementById("btnMobGps");
 const btnBackChillos = document.getElementById("btnBackChillos");
 
 function stopGpsTracking() {
@@ -1094,6 +1176,10 @@ function stopGpsTracking() {
   if (btnUseGps) {
     btnUseGps.classList.remove("tracking");
     btnUseGps.textContent = "🛰️ Usar mi GPS";
+  }
+  if (btnMobGps) {
+    btnMobGps.classList.remove("tracking");
+    btnMobGps.textContent = "🛰️ GPS";
   }
 }
 
@@ -1108,8 +1194,10 @@ function startGpsTracking() {
     return;
   }
 
-  btnUseGps.classList.add("tracking");
-  btnUseGps.textContent = "🛰️ GPS Activo...";
+  btnUseGps?.classList.add("tracking");
+  if (btnUseGps) btnUseGps.textContent = "🛰️ GPS Activo...";
+  btnMobGps?.classList.add("tracking");
+  if (btnMobGps) btnMobGps.textContent = "🛰️ GPS ON";
   showToast("Solicitando permiso de ubicación GPS...");
 
   gpsState.watchId = navigator.geolocation.watchPosition(
@@ -1174,6 +1262,7 @@ function startGpsTracking() {
 }
 
 btnUseGps?.addEventListener("click", startGpsTracking);
+btnMobGps?.addEventListener("click", startGpsTracking);
 btnBackChillos?.addEventListener("click", () => {
   if (liveMap) liveMap.flyTo([-0.295, -78.465], 13, { duration: 1.0 });
   btnBackChillos.classList.add("hidden");
@@ -1234,14 +1323,19 @@ function renderSosQueueAndPins(sosLista) {
   const card = document.getElementById("sosQueueCard");
   const listEl = document.getElementById("sosQueueList");
   const countEl = document.getElementById("sosCountBadge");
+  const mobSosBtn = document.getElementById("btnMobSos");
+  const mobSosCount = document.getElementById("mobSosCount");
   if (!card || !listEl) return;
 
   if (sosMarkersLayer) sosMarkersLayer.clearLayers();
   countEl.textContent = String(sosLista.length);
+  if (mobSosCount) mobSosCount.textContent = String(sosLista.length);
+  if (mobSosBtn) mobSosBtn.classList.toggle("hidden", sosLista.length === 0);
 
   if (!sosLista.length) {
     card.classList.add("hidden");
     listEl.innerHTML = "";
+    if (viewOps?.dataset.sheet === "sos") setMobileSheet("none");
     return;
   }
   card.classList.remove("hidden");
@@ -1664,7 +1758,7 @@ function renderMarkdownSafe(raw) {
   return html;
 }
 
-function appendMessage({ role, text, tools = [], imageUrl = null }) {
+function appendMessage({ role, text, tools = [], imageUrl = null, actionLabel = null, onAction = null }) {
   const wrap = document.createElement("div");
   wrap.className = `msg msg-${role}`;
   const avatar = document.createElement("div");
@@ -1694,6 +1788,15 @@ function appendMessage({ role, text, tools = [], imageUrl = null }) {
     img.className = "img-preview";
     img.onload = () => { if (imageUrl.startsWith("blob:")) URL.revokeObjectURL(imageUrl); };
     bubble.appendChild(img);
+  }
+
+  if (actionLabel && typeof onAction === "function") {
+    const actionBtn = document.createElement("button");
+    actionBtn.type = "button";
+    actionBtn.className = "btn btn-primary btn-sm chat-map-action-btn";
+    actionBtn.textContent = actionLabel;
+    actionBtn.addEventListener("click", onAction);
+    bubble.appendChild(actionBtn);
   }
 
   wrap.appendChild(avatar);
@@ -1791,18 +1894,39 @@ function renderCapacityStrip(cuposLocales) {
   }
 }
 
+function _hasMapPayload(data) {
+  const routeKey = data.route_key || (data.mapa_url ? data.mapa_url.split("/").pop().replace(".html", "") : null);
+  return Boolean(
+    data.ruta_brigada_data ||
+    data.ruta_dinamica ||
+    data.mapa_url ||
+    (routeKey && mapDataCache?.rutas_reales?.[routeKey])
+  );
+}
+
 function handleAgentMapResponse(data) {
   if (data.cupos_locales) {
     renderCapacityStrip(data.cupos_locales);
     renderSafePointsOnMap(data.cupos_locales);
   }
+  if (data.ruta_brigada_data) {
+    renderBrigadeRoute(data.ruta_brigada_data, 0, data.mapa_url || null);
+    return;
+  }
   if (data.ruta_dinamica) {
-    renderDynamicRoute(data.ruta_dinamica);
+    renderDynamicRoute(data.ruta_dinamica, data.mapa_url || null);
     return;
   }
   const routeKey = data.route_key || (data.mapa_url ? data.mapa_url.split("/").pop().replace(".html", "") : null);
   if (routeKey && mapDataCache?.rutas_reales?.[routeKey]) {
-    displayRouteKey(routeKey, 0);
+    displayRouteKey(routeKey, 0, data.mapa_url || null);
+    return;
+  }
+  if (data.mapa_url && btnDownloadMap) {
+    btnDownloadMap.href = data.mapa_url;
+    btnDownloadMap.download = data.mapa_url.split("/").pop() || "mapa_ruta.html";
+    btnDownloadMap.classList.remove("hidden");
+    vehicleHud.classList.remove("hidden");
   }
 }
 
@@ -1827,7 +1951,14 @@ async function sendPrompt(mensaje) {
     const data = await safeJson(res);
     loader.stopAndRemove();
     if (!res.ok) throw new Error(data.detail || "Error en servidor");
-    appendMessage({ role: "assistant", text: data.respuesta, tools: data.tools_usadas || [] });
+    const hasMap = _hasMapPayload(data);
+    appendMessage({
+      role: "assistant",
+      text: data.respuesta,
+      tools: data.tools_usadas || [],
+      actionLabel: hasMap ? "🗺️ Ver ruta en el mapa" : null,
+      onAction: hasMap ? () => { switchTab("ops"); setMobileSheet("none"); } : null,
+    });
     handleAgentMapResponse(data);
     loadCuposTab();
   } catch (err) {
@@ -1852,7 +1983,14 @@ async function uploadImageFile(file) {
     const data = await safeJson(res);
     loader.stopAndRemove();
     if (!res.ok) throw new Error(data.detail || "Error procesando imagen");
-    appendMessage({ role: "assistant", text: data.respuesta, tools: data.tools_usadas || [] });
+    const hasMap = _hasMapPayload(data);
+    appendMessage({
+      role: "assistant",
+      text: data.respuesta,
+      tools: data.tools_usadas || [],
+      actionLabel: hasMap ? "🗺️ Ver ruta en el mapa" : null,
+      onAction: hasMap ? () => { switchTab("ops"); setMobileSheet("none"); } : null,
+    });
     handleAgentMapResponse(data);
     loadCuposTab();
   } catch (err) {
@@ -1877,7 +2015,14 @@ async function runOfficialDemoImage() {
     const data = await safeJson(res);
     loader.stopAndRemove();
     if (!res.ok) throw new Error(data.detail || "Error en demo imagen");
-    appendMessage({ role: "assistant", text: data.respuesta, tools: data.tools_usadas || [] });
+    const hasMap = _hasMapPayload(data);
+    appendMessage({
+      role: "assistant",
+      text: data.respuesta,
+      tools: data.tools_usadas || [],
+      actionLabel: hasMap ? "🗺️ Ver ruta en el mapa" : null,
+      onAction: hasMap ? () => { switchTab("ops"); setMobileSheet("none"); } : null,
+    });
     handleAgentMapResponse(data);
     loadCuposTab();
   } catch (err) {
@@ -2194,6 +2339,10 @@ function initPwaAndOfflineMonitor() {
 }
 
 // Inicialización
+if (window.innerWidth > 768 && window.innerWidth <= 1024) {
+  chatDock?.classList.add("is-collapsed");
+  btnShowChat?.classList.remove("hidden");
+}
 initAshParticles();
 animateHeroCounters();
 initInteractiveMap();

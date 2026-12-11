@@ -1,11 +1,11 @@
-const CACHE_STATIC = "ruta-segura-static-v3";
-const CACHE_DATA = "ruta-segura-data-v3";
+const CACHE_STATIC = "ruta-segura-static-v4";
+const CACHE_DATA = "ruta-segura-data-v4";
 
 const PRECACHE_STATIC = [
   "/",
   "/manifest.json",
-  "/static/styles.css",
-  "/static/app.js",
+  "/static/styles.css?v=4",
+  "/static/app.js?v=4",
   "/static/cotopaxi-bg.webp",
   "/static/icon-coe.svg"
 ];
@@ -67,8 +67,24 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // App shell y estáticos: Stale-While-Revalidate + fallback offline
-  if (url.pathname === "/" || url.pathname.startsWith("/static/") || url.pathname === "/manifest.json") {
+  // Documento raíz: Network-First para evitar mezcla de HTML viejo con CSS/JS nuevos
+  if (url.pathname === "/") {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_STATIC).then((c) => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req, { cacheName: CACHE_STATIC }))
+    );
+    return;
+  }
+
+  // Estáticos versionados y manifest: Stale-While-Revalidate + fallback offline
+  if (url.pathname.startsWith("/static/") || url.pathname === "/manifest.json") {
     event.respondWith(
       caches.match(req, { cacheName: CACHE_STATIC }).then((cached) => {
         const fetched = fetch(req)

@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Ruta Segura COE · Volcán Cotopaxi · AutomataUG</title>
   <meta name="theme-color" content="#070b14" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -13,7 +13,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
 </head>
 <body data-alert="normal">
   <!-- Escenario Cinemático del Volcán Cotopaxi (4 niveles de alerta + partículas) -->
@@ -158,15 +158,23 @@
           📲 Instalar App
         </button>
         <button type="button" class="btn btn-ghost btn-sm" id="btnOpenHero" title="Mostrar portada del Cotopaxi">
-          🌋 Portada
+          🌋<span class="hide-on-mobile"> Portada</span>
         </button>
       </div>
     </header>
 
     <!-- VISTA 1: MAPA A PANTALLA COMPLETA + PANELES FLOTANTES -->
-    <main class="view active view-map-fullscreen" id="view-ops">
+    <main class="view active view-map-fullscreen" id="view-ops" data-sheet="none">
       <!-- Lienzo Leaflet Fullscreen -->
       <div id="liveMap" class="live-map-canvas" aria-label="Mapa Interactivo Valle de los Chillos"></div>
+
+      <!-- Barra superior compacta exclusiva de móvil -->
+      <div class="mobile-map-top-bar" aria-label="Controles rápidos del mapa">
+        <button type="button" class="mob-pill" data-open-sheet="lahar">⏱ <span id="mobLaharClock">60:00</span></button>
+        <button type="button" class="mob-pill mob-pill-sos hidden" id="btnMobSos" data-open-sheet="sos">🆘 <span id="mobSosCount">0</span></button>
+        <button type="button" class="mob-pill" id="btnMobGps">🛰️ GPS</button>
+        <button type="button" class="mob-pill" id="btnMobBlock">🚧 Vía</button>
+      </div>
 
       <!-- Cinta de estado del Simulacro Automático (oculta hasta activar) -->
       <div class="drill-banner hidden" id="drillBanner">
@@ -180,6 +188,8 @@
         💬 Abrir Chat COE
       </button>
 
+      <div class="mobile-sheet-backdrop" id="mobileSheetBackdrop"></div>
+
       <!-- PANEL IZQUIERDO FLOTANTE: CHAT MULTI-AGENTE -->
       <aside class="panel chat-dock" id="chatDock">
         <div class="panel-header">
@@ -188,8 +198,9 @@
             <span class="mono muted" id="graphStatsLabel">Cargando grafo seguro...</span>
           </div>
           <div class="hud-actions">
-            <button class="btn btn-ghost btn-sm" id="btnNewChat" title="Nueva conversación">🔄</button>
-            <button class="btn btn-ghost btn-sm" id="btnCollapseChat" title="Ocultar chat para ver mapa completo">◀</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnNewChat" title="Nueva conversación">🔄</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnCollapseChat" title="Ocultar chat para ver mapa completo">◀</button>
+            <button type="button" class="btn btn-ghost btn-sm mobile-sheet-close" data-close-sheet aria-label="Cerrar chat">✕</button>
           </div>
         </div>
 
@@ -231,63 +242,76 @@
         </form>
       </aside>
 
-      <!-- WIDGET SUPERIOR DERECHO FLOTANTE: CUENTA REGRESIVA LAHAR 60 MIN (ILUSTRATIVA) -->
-      <section class="hud-card lahar-timer-card" aria-label="Simulador ilustrativo de cuenta regresiva 60 minutos">
-        <div class="hud-card-head">
-          <div>
-            <div class="hud-kicker">ANIMACIÓN ILUSTRATIVA · NO MODELO FÍSICO</div>
-            <div class="hud-title">Ventana Protocolo Lahar</div>
+      <div class="right-hud-stack">
+        <!-- WIDGET SUPERIOR DERECHO FLOTANTE: CUENTA REGRESIVA LAHAR 60 MIN (ILUSTRATIVA) -->
+        <section class="hud-card lahar-timer-card" aria-label="Simulador ilustrativo de cuenta regresiva 60 minutos">
+          <div class="hud-card-head">
+            <div>
+              <div class="hud-kicker">ANIMACIÓN ILUSTRATIVA · NO MODELO FÍSICO</div>
+              <div class="hud-title">Ventana Protocolo Lahar</div>
+            </div>
+            <div class="hud-head-right">
+              <div class="lahar-clock mono" id="laharClock">60:00</div>
+              <button type="button" class="btn btn-ghost btn-sm mobile-sheet-close" data-close-sheet aria-label="Cerrar ventana lahar">✕</button>
+            </div>
           </div>
-          <div class="lahar-clock mono" id="laharClock">60:00</div>
-        </div>
-        <div class="lahar-controls">
-          <button type="button" class="btn btn-danger-soft btn-sm" id="btnLaharPlay">▶ Avanzar</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="btnLaharReset">↺ 60m</button>
-          <input type="range" id="laharSlider" min="0" max="60" value="0" step="1" title="Avance ilustrativo del frente de lahar (0 a 60 min)" />
-        </div>
-        <div class="lahar-status mono" id="laharStatusText">Frente en cabecera sur · 60 min restantes</div>
-      </section>
+          <div class="lahar-controls">
+            <button type="button" class="btn btn-danger-soft btn-sm" id="btnLaharPlay">▶ Avanzar</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnLaharReset">↺ 60m</button>
+            <input type="range" id="laharSlider" min="0" max="60" value="0" step="1" title="Avance ilustrativo del frente de lahar (0 a 60 min)" />
+          </div>
+          <div class="lahar-status mono" id="laharStatusText">Frente en cabecera sur · 60 min restantes</div>
+        </section>
 
-      <!-- WIDGET FLOTANTE: ALERTAS SOS ENTRANTES EN VIVO -->
-      <section class="hud-card sos-queue-card hidden" id="sosQueueCard" aria-label="Alertas SOS de ciudadanos">
-        <div class="hud-card-head" style="margin-bottom:6px;">
-          <div>
-            <div class="hud-kicker" style="color:#fca5a5;">DESPACHO DE BRIGADA EN VIVO</div>
-            <div class="hud-title">Alertas SOS (<span id="sosCountBadge">0</span>)</div>
+        <!-- WIDGET FLOTANTE: ALERTAS SOS ENTRANTES EN VIVO -->
+        <section class="hud-card sos-queue-card hidden" id="sosQueueCard" aria-label="Alertas SOS de ciudadanos">
+          <div class="hud-card-head" style="margin-bottom:6px;">
+            <div>
+              <div class="hud-kicker" style="color:#fca5a5;">DESPACHO DE BRIGADA EN VIVO</div>
+              <div class="hud-title">Alertas SOS (<span id="sosCountBadge">0</span>)</div>
+            </div>
+            <div class="hud-head-right">
+              <span class="pulse-alert"></span>
+              <button type="button" class="btn btn-ghost btn-sm mobile-sheet-close" data-close-sheet aria-label="Cerrar alertas SOS">✕</button>
+            </div>
           </div>
-          <span class="pulse-alert"></span>
-        </div>
-        <div class="sos-queue-list" id="sosQueueList"></div>
-      </section>
+          <div class="sos-queue-list" id="sosQueueList"></div>
+        </section>
 
-      <!-- WIDGET INFERIOR DERECHO FLOTANTE: VEHÍCULO ANIMADO + ETA EN VIVO -->
-      <section class="hud-card vehicle-hud hidden" id="vehicleHud" aria-label="Control de vehículo animado en ruta">
-        <div class="hud-card-head">
-          <div>
-            <div class="hud-kicker" id="vehKicker">RUTA SEGURA ACTIVA</div>
-            <div class="hud-title" id="vehRouteName">Parque La Moya</div>
+        <!-- WIDGET INFERIOR DERECHO FLOTANTE: VEHÍCULO ANIMADO + ETA EN VIVO -->
+        <section class="hud-card vehicle-hud hidden" id="vehicleHud" aria-label="Control de vehículo animado en ruta">
+          <div class="hud-card-head">
+            <div>
+              <div class="hud-kicker" id="vehKicker">RUTA SEGURA ACTIVA</div>
+              <div class="hud-title" id="vehRouteName">Parque La Moya</div>
+            </div>
+            <span class="mono eta-pill" id="vehEtaLive">ETA 0.0 min</span>
           </div>
-          <span class="mono eta-pill" id="vehEtaLive">ETA 0.0 min</span>
-        </div>
-        <div class="veh-progress-bg">
-          <div class="veh-progress-fill" id="vehProgressFill" style="width:0%"></div>
-        </div>
-        <div class="veh-meta mono">
-          <span id="vehDistInfo">0.0 / 0.0 km</span>
-          <span id="vehStopInfo">En tránsito</span>
-        </div>
-        <div class="veh-controls">
-          <button type="button" class="btn btn-primary btn-sm" id="btnVehPlay">⏸ Pausar</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="btnVehRestart">↺</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="btnVehSpeed">2x</button>
-          <div class="trip-pills hidden" id="tripPills"></div>
-          <a class="btn btn-ghost btn-sm hidden" id="btnDownloadMap" download>⬇️ HTML</a>
-        </div>
-      </section>
+          <div class="veh-progress-bg">
+            <div class="veh-progress-fill" id="vehProgressFill" style="width:0%"></div>
+          </div>
+          <div class="veh-meta mono">
+            <span id="vehDistInfo">0.0 / 0.0 km</span>
+            <span id="vehStopInfo">En tránsito</span>
+          </div>
+          <div class="veh-controls">
+            <button type="button" class="btn btn-primary btn-sm" id="btnVehPlay">⏸ Pausar</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnVehRestart">↺</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnVehSpeed">2x</button>
+            <div class="trip-pills hidden" id="tripPills"></div>
+            <a class="btn btn-ghost btn-sm hidden" id="btnDownloadMap" download>⬇️ HTML</a>
+          </div>
+        </section>
+      </div>
 
       <!-- BARRA FLOTANTE INFERIOR: CAPAS DE MAPA + MODO CLIC + CUPOS EN VIVO -->
       <div class="map-bottom-dock">
+        <div class="mobile-sheet-head">
+          <span>🎛️ Capas, Simulación y Cupos</span>
+          <button type="button" class="btn btn-ghost btn-sm mobile-sheet-close" data-close-sheet aria-label="Cerrar panel">✕</button>
+        </div>
         <div class="map-tools-bar">
+          <button type="button" class="btn btn-drill btn-sm mobile-only-drill" id="btnMobAutoDrill">▶ Simulacro</button>
           <button type="button" class="pill-toggle gps-btn" id="btnUseGps" title="Activa tu GPS real del navegador/celular en tiempo real">
             🛰️ Usar mi GPS
           </button>
@@ -316,6 +340,12 @@
           <span class="mono muted active-map-pill" id="activeMapLabel">Vista base: Valle de los Chillos</span>
         </div>
         <div class="live-capacity-strip" id="liveCapacityStrip"></div>
+      </div>
+
+      <!-- Barra de acción inferior exclusiva de móvil en mapa -->
+      <div class="mobile-map-fab-bar" aria-label="Paneles de operación">
+        <button type="button" class="mob-fab mob-fab-primary" data-open-sheet="chat">💬 Chat IA</button>
+        <button type="button" class="mob-fab" data-open-sheet="tools">🎛️ Mapa y Cupos</button>
       </div>
     </main>
 
@@ -431,12 +461,12 @@
           </section>
         </div>
 
-        <!-- Checklist Mochila de Emergencia Offline (Protocolo Sec. 5) -->
+        <!-- Checklist Mochila de Emergencia Offline (Protocolo Sec. 7) -->
         <section class="card" id="checklistMochila">
           <div class="card-head" style="margin-bottom:8px;">
             <div>
               <div class="hud-kicker">FUNCIONA SIN INTERNET · GUARDADO EN TU TELÉFONO</div>
-              <h3>🎒 Checklist Rápido — Mochila de Emergencia (Sec. 5)</h3>
+              <h3>🎒 Checklist Rápido — Mochila de Emergencia (Sec. 7)</h3>
             </div>
             <span class="mono muted" id="checklistProgress">0 / 6 listos</span>
           </div>
@@ -586,9 +616,33 @@
         </div>
       </div>
     </main>
+
+    <!-- Barra de Navegación Inferior Móvil (fuera de .topbar para evitar containing block de backdrop-filter) -->
+    <nav class="mobile-bottom-nav" aria-label="Navegación móvil">
+      <button type="button" class="nav-tab" data-tab="citizen">
+        <span class="mob-nav-ico">🆘</span>
+        <span class="mob-nav-lbl">Ciudadano</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="finder">
+        <span class="mob-nav-ico">🔍</span>
+        <span class="mob-nav-lbl">Familiar</span>
+      </button>
+      <button type="button" class="nav-tab active" data-tab="ops">
+        <span class="mob-nav-ico">🗺️</span>
+        <span class="mob-nav-lbl">Mapa</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="cupos">
+        <span class="mob-nav-ico">📋</span>
+        <span class="mob-nav-lbl">Cupos</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="audit">
+        <span class="mob-nav-ico">📊</span>
+        <span class="mob-nav-lbl">Audit</span>
+      </button>
+    </nav>
   </div>
 
   <div class="toast-container" id="toastContainer"></div>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>
