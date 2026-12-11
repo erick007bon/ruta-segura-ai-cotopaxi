@@ -295,7 +295,13 @@
             🌋 Volver al Valle
           </button>
           <button type="button" class="pill-toggle active" id="btnClickMode" title="Haz clic en cualquier punto del mapa para evacuar desde ahí">
-            📍 Clic en mapa: Estoy aquí
+            📍 Clic: Evacuar aquí
+          </button>
+          <button type="button" class="pill-toggle btn-block-mode" id="btnBlockMode" title="Haz clic en una calle o puente para marcarlo como bloqueado/destruido y recalcular desvío">
+            🚧 Bloquear vía
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="btnClearBlocks" title="Quitar todos los bloqueos viales simulados">
+            🧹 Quitar bloqueos
           </button>
           <div class="basemap-pills">
             <button type="button" class="base-btn active" data-basemap="dark">Oscuro</button>
@@ -332,12 +338,18 @@
             <h3>¿Hacia dónde camino ahora?</h3>
             <p class="simple-desc">Activa tu ubicación o elige un sector de prueba para saber el punto seguro más cercano sin cruzar puentes ni ríos.</p>
 
+            <label class="check-card">
+              <input type="checkbox" id="citSilla" />
+              <span>♿ Voy con persona en <strong>silla de ruedas</strong> (2 km/h)</span>
+            </label>
+
             <button type="button" class="btn-giant btn-giant-blue" id="btnCitGps">
               🛰️ USAR MI GPS Y VER MI SALIDA
             </button>
 
             <div class="simple-demo-row">
               <button type="button" class="btn btn-ghost btn-sm" id="btnCitSimConocoto">📍 Probar en Conocoto</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btnCitSimSangolqui">📍 Probar en Sangolquí</button>
               <button type="button" class="btn btn-danger-soft btn-sm" id="btnCitSimLahar">🚨 Probar en Zona Cero (Río San Pedro)</button>
             </div>
 
@@ -459,6 +471,13 @@
             <input type="search" id="finderInput" placeholder="Escribe un nombre, apellido o sector (ej: Teresa, Paredes, Flores, La Moya)..." />
             <button type="button" class="btn btn-primary" id="btnFinderSearch">🔍 Buscar</button>
             <button type="button" class="btn btn-ghost" id="btnFinderRefresh">🔄</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnExportFinderCsv" title="Descargar reporte en CSV">⬇️ Exportar CSV</button>
+          </div>
+          <div class="finder-filter-row" id="finderFilterRow">
+            <button type="button" class="pill-toggle active" data-filter="all">Todos</button>
+            <button type="button" class="pill-toggle" data-filter="SOS_PENDIENTE">🆘 SOS Pendiente</button>
+            <button type="button" class="pill-toggle" data-filter="EN_CAMINO">🚶 En camino</button>
+            <button type="button" class="pill-toggle" data-filter="A_SALVO">✅ A salvo</button>
           </div>
           <div class="privacy-note">
             🔒 <strong>Privacidad protegida:</strong> Por seguridad, no se muestran teléfonos ni direcciones exactas; únicamente nombre, estado, punto seguro asignado y hora de actualización.

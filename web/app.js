@@ -42,6 +42,12 @@ let liveSync = {
   timerId: null,
 };
 
+let blockModeEnabled = false;
+let activeBlockagesLayer = null;
+let lastCitizenOrigin = null;
+let finderStatusFilter = "all";
+let lastFinderData = { resultados: [], resumen: null };
+
 // Estado Leaflet interactivo
 let liveMap = null;
 let baseLayers = {};
@@ -53,7 +59,9 @@ let activeRouteLayer = null;
 let clickPinMarker = null;
 let laharFrontLayer = null;
 let sosMarkersLayer = null;
-let citizenLastPos = { lat: -0.28473, lon: -78.45713 };
+let citizenLastPos = null;
+let finderDebounceTimer = null;
+let finderReqSeq = 0;
 
 // Estado Vehículo Animado
 let vehAnim = {
@@ -279,14 +287,21 @@ function initInteractiveMap() {
   activeRouteLayer = L.layerGroup().addTo(liveMap);
   laharFrontLayer = L.layerGroup().addTo(liveMap);
   sosMarkersLayer = L.layerGroup().addTo(liveMap);
+  activeBlockagesLayer = L.layerGroup().addTo(liveMap);
 
-  // Clic en cualquier punto del mapa -> "Estoy aquí"
-  liveMap.on("click", (e) => {
-    if (!clickToLocateEnabled || busy) return;
+  // Clic en cualquier punto del mapa -> "Evacuar aquí" o "Bloquear vía"
+  liveMap.on("click", async (e) => {
+    if (busy) return;
     const lat = Number(e.latlng.lat.toFixed(5));
     const lon = Number(e.latlng.lng.toFixed(5));
-    const insideLahar = isPointInCotopaxi(lat, lon);
 
+    if (blockModeEnabled) {
+      await addBlockageAt(lat, lon);
+      return;
+    }
+    if (!clickToLocateEnabled) return;
+
+    const insideLahar = isPointInCotopaxi(lat, lon);
     if (clickPinMarker) liveMap.removeLayer(clickPinMarker);
     clickPinMarker = L.marker([lat, lon], {
       icon: L.divIcon({
@@ -301,13 +316,12 @@ function initInteractiveMap() {
     ).openTooltip();
 
     if (insideLahar) setAlertLevel("roja");
-    chatDock.classList.remove("is-collapsed");
-    btnShowChat.classList.add("hidden");
+    citizenLastPos = { lat, lon };
+    const sectorEl = document.getElementById("sosSector");
+    if (sectorEl) sectorEl.value = `Mapa (${lat}, ${lon})`;
 
-    const prompt = insideLahar
-      ? `Estoy dentro de la zona de peligro cerca del río San Pedro en (${lat}, ${lon}), ¿cómo salgo de inmediato a un punto seguro?`
-      : `Estoy en el Valle de los Chillos en las coordenadas (${lat}, ${lon}). ¿A qué punto seguro debo evacuar?`;
-    sendPrompt(prompt);
+    const silla = Boolean(document.getElementById("citSilla")?.checked);
+    await calculateAndShowDynamicRoute(lat, lon, silla, { sourceLabel: "Clic en mapa", alsoLogChat: true });
   });
 }
 
@@ -331,11 +345,39 @@ document.querySelectorAll(".base-btn").forEach((btn) => {
 });
 
 const btnClickMode = document.getElementById("btnClickMode");
+const btnBlockMode = document.getElementById("btnBlockMode");
+const btnClearBlocks = document.getElementById("btnClearBlocks");
+
 btnClickMode?.addEventListener("click", () => {
   clickToLocateEnabled = !clickToLocateEnabled;
+  if (clickToLocateEnabled && blockModeEnabled) {
+    blockModeEnabled = false;
+    btnBlockMode?.classList.remove("active");
+  }
   btnClickMode.classList.toggle("active", clickToLocateEnabled);
-  btnClickMode.textContent = clickToLocateEnabled ? "📍 Clic en mapa: Estoy aquí" : "📍 Clic en mapa: Pausado";
+  btnClickMode.textContent = clickToLocateEnabled ? "📍 Clic: Evacuar aquí" : "📍 Clic en mapa: Pausado";
 });
+
+btnBlockMode?.addEventListener("click", () => {
+  blockModeEnabled = !blockModeEnabled;
+  btnBlockMode.classList.toggle("active", blockModeEnabled);
+  if (blockModeEnabled) {
+    clickToLocateEnabled = false;
+    if (btnClickMode) {
+      btnClickMode.classList.remove("active");
+      btnClickMode.textContent = "📍 Clic en mapa: Pausado";
+    }
+    showToast("🚧 Modo bloqueo activo: haz clic sobre una calle o puente para cerrarlo.");
+  } else {
+    clickToLocateEnabled = true;
+    if (btnClickMode) {
+      btnClickMode.classList.add("active");
+      btnClickMode.textContent = "📍 Clic: Evacuar aquí";
+    }
+  }
+});
+
+btnClearBlocks?.addEventListener("click", clearAllBlockages);
 
 function pointInRing(lon, lat, ring) {
   let inside = false;
@@ -378,6 +420,7 @@ function renderSafePointsOnMap(puntos) {
         <span>${isEmpty ? "SIN CUPOS" : p.cupo_disponible.toLocaleString() + " disp."}</span>
         <span>${isBase ? "BASE BRIGADA" : pct + "% libre"}</span>
       </div>
+      <div style="color:#64748b;font-size:10px;margin-top:3px;">Capacidad referencial DMQ · Simulacro COE</div>
     `;
 
     L.marker([p.lat, p.lon], {
@@ -411,6 +454,40 @@ function buildCumDist(coords) {
     cum.push(cum[i - 1] + haversineKm(coords[i - 1], coords[i]));
   }
   return cum;
+}
+
+function computeProjectionFraction(pointLatLng, coords, cumDist) {
+  if (!coords || coords.length < 2 || !cumDist || cumDist.length < 2) return 0;
+  const total = cumDist[cumDist.length - 1] || 0;
+  if (total <= 0) return 0;
+
+  const pLat = pointLatLng[0];
+  const pLon = pointLatLng[1];
+  const cosLat = Math.cos((pLat * Math.PI) / 180) || 1;
+  let bestDistSq = Infinity;
+  let bestCumDist = 0;
+
+  for (let i = 1; i < coords.length; i++) {
+    const aLat = coords[i - 1][0], aLon = coords[i - 1][1];
+    const bLat = coords[i][0], bLon = coords[i][1];
+    const dx = (bLon - aLon) * cosLat;
+    const dy = bLat - aLat;
+    const px = (pLon - aLon) * cosLat;
+    const py = pLat - aLat;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 0 ? Math.max(0, Math.min(1, (px * dx + py * dy) / lenSq)) : 0;
+    const projLat = aLat + t * dy;
+    const projLon = aLon + t * (bLon - aLon);
+    const errX = (pLon - projLon) * cosLat;
+    const errY = pLat - projLat;
+    const dSq = errX * errX + errY * errY;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      const segLen = cumDist[i] - cumDist[i - 1];
+      bestCumDist = cumDist[i - 1] + t * segLen;
+    }
+  }
+  return Math.max(0, Math.min(1, bestCumDist / total));
 }
 
 function sampleCoordAtFraction(coords, cum, frac) {
@@ -516,6 +593,7 @@ function displayRouteKey(routeKey, brigadeTripIdx = 0) {
     });
 
     const viaje = r.viajes[brigadeTripIdx];
+    const cumRuta = buildCumDist(viaje.coords_ruta);
     const stopMarkers = [];
     const stopFractions = [];
     viaje.paradas.forEach((p, idx) => {
@@ -527,14 +605,14 @@ function displayRouteKey(routeKey, brigadeTripIdx = 0) {
           iconAnchor: [14, 14],
         }),
       })
-        .bindTooltip(`Parada ${viaje.viaje_num}.${idx + 1}: ${p.nombre} (${p.condicion})`, { className: "ps-glass-tip" })
+        .bindTooltip(`Parada ${viaje.viaje_num}.${idx + 1}: ${escapeHtml(p.nombre)} (${escapeHtml(p.condicion)})`, { className: "ps-glass-tip" })
         .addTo(activeRouteLayer);
       stopMarkers.push(m);
-      stopFractions.push((idx + 1) / (viaje.paradas.length + 1));
+      stopFractions.push(computeProjectionFraction([p.lat, p.lon], viaje.coords_ruta, cumRuta));
     });
 
     vehAnim.coords = viaje.coords_ruta;
-    vehAnim.cumDist = buildCumDist(viaje.coords_ruta);
+    vehAnim.cumDist = cumRuta;
     vehAnim.totalDistKm = Number(viaje.distancia_km);
     vehAnim.totalMin = Number(viaje.tiempo_total_min);
     vehAnim.stopMarkers = stopMarkers;
@@ -550,7 +628,9 @@ function displayRouteKey(routeKey, brigadeTripIdx = 0) {
     liveMap.fitBounds(L.latLngBounds(viaje.coords_ruta).pad(0.18));
   } else {
     vehAnim.isBrigade = false;
-    const fullCoords = [...(r.coords_escape || []), ...(r.coords_seguro || [])];
+    const escCoords = r.coords_escape || [];
+    const segCoords = r.coords_seguro || [];
+    const fullCoords = escCoords.length && segCoords.length ? [...escCoords, ...segCoords.slice(1)] : (escCoords.length ? escCoords : segCoords);
     if (r.coords_completo?.length) {
       L.polyline(r.coords_completo, {
         color: "#ea580c", weight: 4, dashArray: "8, 6", opacity: 0.85,
@@ -604,6 +684,285 @@ function displayRouteKey(routeKey, brigadeTripIdx = 0) {
   document.getElementById("btnVehPlay").textContent = "⏸ Pausar";
   renderVehicleAtProgress();
   vehAnim.rafId = requestAnimationFrame(updateVehicleFrame);
+}
+
+function renderBlockagesOnMap(bloqueos = []) {
+  if (!activeBlockagesLayer) return;
+  activeBlockagesLayer.clearLayers();
+  if (btnClearBlocks) btnClearBlocks.classList.toggle("hidden", !bloqueos.length);
+
+  bloqueos.forEach((b) => {
+    L.circle([b.lat, b.lon], {
+      radius: Number(b.radio_m || 80),
+      color: "#ef4444",
+      weight: 1.5,
+      dashArray: "4, 4",
+      fillColor: "#dc2626",
+      fillOpacity: 0.22,
+    }).addTo(activeBlockagesLayer);
+
+    L.marker([b.lat, b.lon], {
+      icon: L.divIcon({
+        className: "",
+        html: `<div class="block-pin-marker">🚧</div>`,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+      }),
+      zIndexOffset: 940,
+    })
+      .bindTooltip(
+        `<strong>🚧 Vía bloqueada</strong><br>${escapeHtml(b.motivo || "Puente / calle cerrada")}<br><span class="mono">Radio excl.: ${b.radio_m || 80} m (${b.hora || ""})</span>`,
+        { className: "ps-glass-tip" }
+      )
+      .addTo(activeBlockagesLayer);
+  });
+}
+
+async function addBlockageAt(lat, lon, motivo = "Puente / vía bloqueada en campo") {
+  try {
+    const res = await fetch("/api/bloqueos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lat, lon, motivo, radio_m: 80, client_id: clientId }),
+    });
+    const data = await safeJson(res);
+    if (!res.ok) throw new Error(data.detail || "No se pudo bloquear vía");
+    renderBlockagesOnMap(data.bloqueos || []);
+    showToast(`🚧 Bloqueo registrado (${(data.bloqueos || []).length} activos). Recalculando...`);
+    if (lastCitizenOrigin) {
+      await calculateAndShowDynamicRoute(lastCitizenOrigin.lat, lastCitizenOrigin.lon, lastCitizenOrigin.silla_ruedas, {
+        sourceLabel: "Recálculo por bloqueo",
+        alsoLogChat: true,
+      });
+    }
+  } catch (err) {
+    showToast("Error: " + err.message);
+  }
+}
+
+async function clearAllBlockages() {
+  try {
+    const res = await fetch("/api/bloqueos");
+    const data = await safeJson(res);
+    if (!res.ok) throw new Error(data.detail || "No se pudo consultar bloqueos");
+    const list = data.bloqueos || [];
+    for (const b of list) {
+      const delRes = await fetch(`/api/bloqueos/${encodeURIComponent(b.id)}`, { method: "DELETE" });
+      if (!delRes.ok) {
+        const errData = await safeJson(delRes).catch(() => ({}));
+        throw new Error(errData.detail || `Error quitando bloqueo ${b.id}`);
+      }
+    }
+    renderBlockagesOnMap([]);
+    showToast("🧹 Bloqueos viales eliminados.");
+    if (lastCitizenOrigin) {
+      await calculateAndShowDynamicRoute(lastCitizenOrigin.lat, lastCitizenOrigin.lon, lastCitizenOrigin.silla_ruedas, {
+        sourceLabel: "Vía despejada",
+        alsoLogChat: false,
+      });
+    }
+  } catch (err) {
+    showToast("Error quitando bloqueos: " + err.message);
+  }
+}
+
+function buildCitizenRouteHtml(r) {
+  if (!r.en_cobertura) {
+    return `
+      <div style="font-weight:700;font-size:14px;color:#fde68a;margin-bottom:4px;">🛰️ Fuera del área cubierta del Valle de los Chillos</div>
+      <div>${escapeHtml(r.error || "Usa los botones de prueba de Conocoto, Sangolquí o Zona Cero para simular dentro del grafo.")}</div>
+    `;
+  }
+  if (r.bloqueada_sin_alternativa) {
+    return `
+      <div class="diag-pill en-lahar">🚧 SIN RUTA PEATONAL DISPONIBLE</div>
+      <div style="font-weight:700;margin-bottom:4px;">Todas las salidas hacia los puntos seguros quedaron bloqueadas.</div>
+      <div class="muted" style="margin-bottom:8px;">Quita un bloqueo vial o solicita rescate inmediato en la tarjeta 2 (SOS).</div>
+      <button type="button" class="btn btn-danger-soft btn-sm" id="btnPrefillSosFromRoute">🆘 Solicitar rescate / brigada ahora</button>
+    `;
+  }
+
+  const nivel = r.riesgo?.nivel || "FUERA_DE_LAHAR";
+  const distM = Math.abs(Number(r.riesgo?.dist_lahar_m || 0)).toFixed(0);
+  const diagCls = nivel === "EN_LAHAR" ? "en-lahar" : nivel === "PRECAUCION" ? "precaucion" : "fuera";
+  const diagTxt =
+    nivel === "EN_LAHAR"
+      ? `🚨 EN ZONA DE LAHAR (${distM} m adentro del borde)`
+      : nivel === "PRECAUCION"
+        ? `⚠️ PRECAUCIÓN · A ${distM} m del polígono de lahar`
+        : `✅ FUERA DE LAHAR · A ${distM} m del riesgo`;
+
+  const compass = r.rumbo_brujula || { grados: 0, cardinal: "N", distancia_linea_km: r.distancia_km };
+  const stepsHtml = (r.instrucciones || [])
+    .map((s) => `<li>${escapeHtml(s.texto)}</li>`)
+    .join("");
+
+  const brigadaAlert = r.requiere_vehiculo_brigada
+    ? `<div style="margin:8px 0;padding:8px 10px;border-radius:8px;background:rgba(220,38,38,0.18);border:1px solid rgba(248,113,113,0.55);color:#fecaca;font-size:12px;">
+         ⚠️ <strong>Tiempo estimado (${r.tiempo_min} min) supera los 30 min críticos.</strong> Se recomienda evacuación asistida en vehículo de brigada.
+         <div style="margin-top:6px;"><button type="button" class="btn btn-danger-soft btn-sm" id="btnPrefillSosFromRoute">🆘 Pedir vehículo SOS en tarjeta 2</button></div>
+       </div>`
+    : "";
+
+  return `
+    <div class="diag-pill ${diagCls}">${diagTxt}</div>
+    <div style="font-weight:700;font-size:14.5px;margin-bottom:4px;">
+      Destino: ${escapeHtml(r.destino.id)} · ${escapeHtml(r.destino.nombre)}
+    </div>
+    <div style="margin-bottom:6px;">
+      <strong>${r.distancia_km} km</strong> (~<strong>${r.tiempo_min} min</strong> a ${r.velocidad_kmh} km/h${r.silla_ruedas ? " · ♿ silla de ruedas" : ""})
+      · Cupos libres: <strong>${Number(r.destino.cupo_disponible || 0).toLocaleString()}</strong>
+      ${r.bloqueos_aplicados > 0 ? `<br><span style="color:#fde68a;">🚧 Desvío activo evitando ${r.bloqueos_aplicados} bloqueo(s).</span>` : ""}
+    </div>
+    ${brigadaAlert}
+    <div class="compass-box">
+      <div class="compass-dial" title="Dirección de brújula hacia el punto seguro (funciona sin datos)">
+        <svg viewBox="0 0 36 36" width="28" height="28" style="transform:rotate(${Number(compass.grados || 0)}deg);">
+          <polygon points="18,3 24,22 18,18 12,22" fill="#38bdf8"/>
+          <polygon points="18,33 22,22 18,18 14,22" fill="#64748b"/>
+        </svg>
+      </div>
+      <div class="compass-meta">
+        <div><strong>Brújula offline:</strong> Rumbo <strong>${escapeHtml(compass.cardinal)} (${compass.grados}°)</strong></div>
+        <div class="muted">Línea recta al refugio: ${compass.distancia_linea_km} km (NO cruces puentes ni el cauce).</div>
+      </div>
+    </div>
+    ${stepsHtml ? `<details open><summary style="cursor:pointer;font-size:12px;font-weight:700;color:#7dd3fc;">🧭 Indicaciones reales calle por calle (${r.instrucciones.length} tramos)</summary><ol class="turn-steps-list">${stepsHtml}</ol></details>` : ""}
+    <button type="button" class="btn btn-primary btn-sm" id="btnCitizenViewMap">🗺️ Ver ruta animada en el mapa →</button>
+  `;
+}
+
+function renderDynamicRoute(r) {
+  if (!r || !liveMap || !activeRouteLayer) return;
+  if (!r.en_cobertura) {
+    showToast(r.error || "Fuera de cobertura del Valle de los Chillos.");
+    return;
+  }
+  if (r.bloqueada_sin_alternativa) {
+    activeRouteLayer.clearLayers();
+    stopVehicleAnim();
+    vehicleHud.classList.add("hidden");
+    showToast("🚧 Todas las vías al refugio están bloqueadas.");
+    return;
+  }
+
+  stopVehicleAnim();
+  activeRouteLayer.clearLayers();
+  vehAnim.isBrigade = false;
+  vehAnim.brigadeData = null;
+
+  const esc = r.coords_escape || [];
+  const seg = r.coords_seguro || [];
+  const fullCoords = esc.length && seg.length ? [...esc, ...seg.slice(1)] : (esc.length ? esc : seg);
+
+  if (r.coords_completo?.length) {
+    L.polyline(r.coords_completo, {
+      color: "#ea580c", weight: 4, dashArray: "8, 6", opacity: 0.85,
+    }).bindTooltip("Ruta sin filtro (cruza zona de lahar)").addTo(activeRouteLayer);
+  }
+  if (esc.length >= 2) {
+    L.polyline(esc, {
+      color: "#ec4899", weight: 5.5,
+    }).bindTooltip("Paso 1: Escape inmediato fuera de lahar").addTo(activeRouteLayer);
+  }
+  if (seg.length >= 2) {
+    L.polyline(seg, { color: "#1d4ed8", weight: 6 }).addTo(activeRouteLayer);
+    L.polyline(seg, {
+      color: "#7dd3fc", weight: 2.8, dashArray: "10, 14", opacity: 0.92, className: "route-flow-dash",
+    }).addTo(activeRouteLayer);
+  }
+
+  const origMarker = L.marker([r.origen.lat, r.origen.lon], {
+    icon: L.divIcon({ className: "", html: `<div class="map-pin" style="background:#0f172a">1</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
+  }).bindTooltip(`Origen (${r.origen.lat}, ${r.origen.lon}) · snap ${r.origen.snap_m} m`, { className: "ps-glass-tip" }).addTo(activeRouteLayer);
+
+  const destMarker = L.marker([r.destino.lat, r.destino.lon], {
+    icon: L.divIcon({ className: "", html: `<div class="map-pin" style="background:#15803d">F</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
+  }).bindTooltip(`Destino Seguro: ${escapeHtml(r.destino.nombre)}`, { className: "ps-glass-tip" }).addTo(activeRouteLayer);
+
+  vehAnim.coords = fullCoords;
+  vehAnim.cumDist = buildCumDist(fullCoords);
+  vehAnim.totalDistKm = Number(r.distancia_km);
+  vehAnim.totalMin = Number(r.tiempo_min);
+  vehAnim.stopMarkers = [origMarker, destMarker];
+  vehAnim.stopFractions = [0.02, 0.98];
+  const emoji = r.silla_ruedas ? "♿" : "🚶";
+  vehAnim.marker = L.marker(fullCoords[0], {
+    icon: L.divIcon({ className: "", html: `<div class="vehicle-pin">${emoji}</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }),
+    zIndexOffset: 900,
+  }).addTo(activeRouteLayer);
+
+  document.getElementById("vehKicker").textContent = r.requiere_escape ? "🚨 ESCAPE DE ZONA DE LAHAR (DIJKSTRA VIVO)" : "RUTA SEGURA DIJKSTRA REAL";
+  document.getElementById("vehRouteName").textContent = `→ ${r.destino.nombre}${r.requiere_vehiculo_brigada ? " · ⚠️ >30m PEDIR VEHÍCULO" : ""}`;
+  activeMapLabel.textContent = `${r.destino.id} (${r.distancia_km} km · ${r.tiempo_min} min${r.bloqueos_aplicados ? ` · ${r.bloqueos_aplicados} bloq.` : ""})`;
+  liveMap.fitBounds(L.latLngBounds(fullCoords).pad(0.22));
+  if (r.riesgo?.nivel === "EN_LAHAR" || r.requiere_vehiculo_brigada) setAlertLevel("roja");
+
+  vehicleHud.classList.remove("hidden");
+  btnDownloadMap.classList.add("hidden");
+
+  vehAnim.progress = 0;
+  vehAnim.lastTs = 0;
+  vehAnim.playing = true;
+  document.getElementById("btnVehPlay").textContent = "⏸ Pausar";
+  renderVehicleAtProgress();
+  vehAnim.rafId = requestAnimationFrame(updateVehicleFrame);
+}
+
+async function calculateAndShowDynamicRoute(lat, lon, silla = false, { sourceLabel = "Ubicación", alsoLogChat = false, updateCitizenBox = true } = {}) {
+  lastCitizenOrigin = { lat, lon, silla_ruedas: silla };
+  citizenLastPos = { lat, lon };
+  try {
+    const res = await fetch("/api/ruta-dinamica", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lat, lon, silla_ruedas: silla }),
+    });
+    const r = await safeJson(res);
+    if (!res.ok) throw new Error(r.detail || "No se pudo calcular la ruta");
+
+    if (r.bloqueos_activos) renderBlockagesOnMap(r.bloqueos_activos);
+
+    if (r.en_cobertura && !r.bloqueada_sin_alternativa) {
+      renderDynamicRoute(r);
+    }
+
+    if (updateCitizenBox) {
+      const box = document.getElementById("citizenRouteBox");
+      if (box) {
+        box.classList.remove("hidden");
+        box.style.borderColor = r.riesgo?.en_lahar || r.bloqueada_sin_alternativa ? "rgba(239,68,68,0.65)" : "rgba(56,189,248,0.55)";
+        box.innerHTML = buildCitizenRouteHtml(r);
+        document.getElementById("btnCitizenViewMap")?.addEventListener("click", () => {
+          switchTab("ops");
+          renderDynamicRoute(r);
+        });
+        document.getElementById("btnPrefillSosFromRoute")?.addEventListener("click", () => {
+          document.getElementById("sosSilla").checked = Boolean(silla);
+          document.getElementById("sosNombre")?.focus();
+          showToast("Completa tu nombre en la tarjeta 2 (SOS) y envíalo al COE.");
+        });
+      }
+    }
+
+    if (alsoLogChat && r.en_cobertura && !r.bloqueada_sin_alternativa) {
+      const firstSteps = (r.instrucciones || []).slice(0, 3).map((s) => `• ${s.texto}`).join("\n");
+      const distTxt = Math.abs(Number(r.riesgo?.dist_lahar_m || 0)).toFixed(1);
+      appendMessage({
+        role: "assistant",
+        tools: ["ruta_evacuacion"],
+        text:
+          `**[${sourceLabel}]** Origen \`(${lat}, ${lon})\` · Riesgo: **${r.riesgo?.nivel}** (${distTxt} m al borde).\n` +
+          `Destino: **${r.destino.id} ${r.destino.nombre}** (**${r.distancia_km} km**, ~**${r.tiempo_min} min**).\n` +
+          (firstSteps ? `${firstSteps}\n` : "") +
+          (r.requiere_vehiculo_brigada ? "⚠️ **Tiempo > 30 min:** Se recomienda vehículo de brigada / SOS." : ""),
+      });
+    }
+    return r;
+  } catch (err) {
+    showToast("Error calculando ruta: " + err.message);
+    return null;
+  }
 }
 
 document.getElementById("btnVehPlay")?.addEventListener("click", () => {
@@ -790,12 +1149,9 @@ function startGpsTracking() {
         if (distChillosKm <= 10) {
           const inDanger = isPointInCotopaxi(lat, lon);
           if (inDanger) setAlertLevel("roja");
-          showToast(`🛰️ GPS dentro del Valle de los Chillos (±${acc} m). Calculando ruta...`);
-          sendPrompt(
-            inDanger
-              ? `Mi GPS real me ubica dentro de la zona de lahar en (${lat}, ${lon}), ¿cómo salgo de inmediato a un punto seguro?`
-              : `Mi GPS real me ubica en (${lat}, ${lon}) en el Valle de los Chillos. ¿A qué punto seguro debo evacuar?`
-          );
+          showToast(`🛰️ GPS dentro del Valle de los Chillos (±${acc} m). Calculando ruta real...`);
+          const silla = Boolean(document.getElementById("citSilla")?.checked);
+          calculateAndShowDynamicRoute(lat, lon, silla, { sourceLabel: "GPS real", alsoLogChat: true });
         } else {
           btnBackChillos?.classList.remove("hidden");
           appendMessage({
@@ -834,7 +1190,8 @@ async function broadcastLiveEvent(payload) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...payload, client_id: clientId }),
     });
-    const st = await res.json();
+    if (!res.ok) return;
+    const st = await safeJson(res);
     if (st?.version) liveSync.lastVersion = Math.max(liveSync.lastVersion, Number(st.version));
   } catch (_) {}
 }
@@ -851,6 +1208,7 @@ async function pollLiveState() {
       liveSync.lastVersion = ver;
       if (st.sos_lista) renderSosQueueAndPins(st.sos_lista);
       if (st.personas_publicas) renderFinderList(st.personas_publicas, st.resumen_personas);
+      if (Array.isArray(st.bloqueos)) renderBlockagesOnMap(st.bloqueos);
       if (!firstInit && st.client_id !== clientId) {
         if (st.alert_level && st.alert_level !== document.body.dataset.alert) {
           setAlertLevel(st.alert_level);
@@ -891,6 +1249,9 @@ function renderSosQueueAndPins(sosLista) {
 
   sosLista.forEach((s) => {
     const isTransit = s.estado === "EN_CAMINO";
+    const prio = s.prioridad || "P3 ESTÁNDAR";
+    const prioCls = prio.startsWith("P1") ? "p1" : prio.startsWith("P2") ? "p2" : "p3";
+    const distInfo = typeof s.dist_lahar_m === "number" ? ` · ${s.dist_lahar_m}m lahar` : "";
     if (sosMarkersLayer && typeof s.lat === "number" && typeof s.lon === "number") {
       L.marker([s.lat, s.lon], {
         icon: L.divIcon({
@@ -902,7 +1263,7 @@ function renderSosQueueAndPins(sosLista) {
         zIndexOffset: 980,
       })
         .bindTooltip(
-          `<strong>${isTransit ? "🚑 EN CAMINO" : "🆘 SOS PENDIENTE"}</strong><br>${escapeHtml(s.nombre)} (${s.cantidad} pers.)${s.silla_ruedas ? "<br>♿ Silla de ruedas" : ""}<br>Destino: ${escapeHtml(s.punto_seguro_nombre)}`,
+          `<strong>${escapeHtml(prio)} · ${isTransit ? "🚑 EN CAMINO" : "🆘 SOS PENDIENTE"}</strong><br>${escapeHtml(s.nombre)} (${s.cantidad} pers.)${s.silla_ruedas ? "<br>♿ Silla de ruedas" : ""}${s.motivo_triaje ? `<br>${escapeHtml(s.motivo_triaje)}` : ""}<br>Destino: ${escapeHtml(s.punto_seguro_nombre)}`,
           { className: "ps-glass-tip" }
         )
         .addTo(sosMarkersLayer);
@@ -912,10 +1273,11 @@ function renderSosQueueAndPins(sosLista) {
     row.className = `sos-item ${isTransit ? "in-transit" : ""}`;
     row.innerHTML = `
       <div class="sos-item-head">
-        <span>${isTransit ? "🚑" : "🆘"} ${escapeHtml(s.nombre)} (${s.cantidad}p)</span>
+        <span><span class="triage-badge ${prioCls}">${escapeHtml(prio.split(" ")[0])}</span> ${isTransit ? "🚑" : "🆘"} ${escapeHtml(s.nombre)} (${s.cantidad}p)</span>
         <span class="mono">${s.silla_ruedas ? "♿" : ""} ${escapeHtml(s.hora_actualizacion || "")}</span>
       </div>
-      <div class="sos-item-meta">${escapeHtml(s.sector)} → <strong>${escapeHtml(s.punto_seguro_id || "PS-11")}</strong></div>
+      <div class="sos-item-meta">${escapeHtml(s.sector)} → <strong>${escapeHtml(s.punto_seguro_id || "PS-11")}</strong>${escapeHtml(distInfo)}</div>
+      ${s.motivo_triaje ? `<div class="muted" style="font-size:10.5px;margin-bottom:4px;">Triaje: ${escapeHtml(s.motivo_triaje)}</div>` : ""}
       <div class="sos-item-actions">
         <button type="button" class="btn btn-ghost btn-sm" data-sos-fly="${escapeHtml(s.id)}">📍 Ver</button>
         ${!isTransit ? `<button type="button" class="btn btn-amber btn-sm" data-sos-transit="${escapeHtml(s.id)}">🚑 En camino</button>` : ""}
@@ -954,6 +1316,7 @@ async function updateSosStatus(sosId, estado, puntoId) {
 }
 
 function renderFinderList(resultados, resumen) {
+  lastFinderData = { resultados: resultados || [], resumen };
   const kpiEl = document.getElementById("finderKpis");
   const gridEl = document.getElementById("finderResults");
   if (!kpiEl || !gridEl) return;
@@ -966,18 +1329,22 @@ function renderFinderList(resultados, resumen) {
     `;
   }
 
-  if (!resultados || !resultados.length) {
-    gridEl.innerHTML = `<div class="muted" style="padding:14px 0;">No se encontraron coincidencias con ese nombre o sector.</div>`;
+  const filtered = (resultados || []).filter((p) => finderStatusFilter === "all" || p.estado === finderStatusFilter);
+  if (!filtered.length) {
+    gridEl.innerHTML = `<div class="muted" style="padding:14px 0;">No se encontraron registros con ese filtro o búsqueda.</div>`;
     return;
   }
 
-  gridEl.innerHTML = resultados
+  gridEl.innerHTML = filtered
     .map((p) => {
       const cls = p.estado === "A_SALVO" ? "st-salvo" : p.estado === "EN_CAMINO" ? "st-camino" : "st-sos";
       const badge = p.estado === "A_SALVO" ? "✅ A SALVO" : p.estado === "EN_CAMINO" ? "🚑 EN CAMINO" : "🆘 SOS ACTIVO";
+      const prioHtml = p.prioridad && p.estado !== "A_SALVO"
+        ? ` <span class="triage-badge ${p.prioridad.startsWith("P1") ? "p1" : p.prioridad.startsWith("P2") ? "p2" : "p3"}">${escapeHtml(p.prioridad.split(" ")[0])}</span>`
+        : "";
       return `
         <div class="finder-card ${cls}">
-          <span class="status-badge">${badge}</span>
+          <span class="status-badge">${badge}${prioHtml}</span>
           <div style="font-size:15px;font-weight:700;">${escapeHtml(p.nombre)} <span class="mono muted">(${p.cantidad} pers.)</span></div>
           <div><strong>Punto Seguro:</strong> ${escapeHtml(p.punto_seguro_nombre)} <span class="mono muted">${escapeHtml(p.punto_seguro_id)}</span></div>
           <div class="muted">Sector: ${escapeHtml(p.sector)} ${p.silla_ruedas ? "· ♿ Silla de ruedas" : ""}</div>
@@ -988,60 +1355,80 @@ function renderFinderList(resultados, resumen) {
     .join("");
 }
 
+function csvSafeCell(v) {
+  let s = String(v ?? "").replace(/"/g, '""');
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return `"${s}"`;
+}
+
+document.querySelectorAll("#finderFilterRow .pill-toggle").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    finderStatusFilter = btn.dataset.filter || "all";
+    document.querySelectorAll("#finderFilterRow .pill-toggle").forEach((b) => b.classList.toggle("active", b === btn));
+    renderFinderList(lastFinderData.resultados, lastFinderData.resumen);
+  });
+});
+
+document.getElementById("btnExportFinderCsv")?.addEventListener("click", () => {
+  const rows = (lastFinderData.resultados || []).filter((p) => finderStatusFilter === "all" || p.estado === finderStatusFilter);
+  const header = ["Nombre", "Estado", "Prioridad", "Personas", "SillaRuedas", "PuntoSeguroID", "PuntoSeguro", "Sector", "Actualizacion", "Responsable"];
+  const lines = [
+    header.map(csvSafeCell).join(","),
+    ...rows.map((p) => [
+      p.nombre, p.estado, p.prioridad || "", p.cantidad, p.silla_ruedas ? "SI" : "NO",
+      p.punto_seguro_id, p.punto_seguro_nombre, p.sector, p.hora_actualizacion, p.responsable,
+    ].map(csvSafeCell).join(",")),
+  ];
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = "buscador_familiares_cotopaxi.csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  showToast(`⬇️ CSV exportado (${rows.length} registros)`);
+});
+
 async function loadFamilyFinder() {
   const q = document.getElementById("finderInput")?.value || "";
+  const seq = ++finderReqSeq;
   try {
     const res = await fetch(`/api/buscar-familiar?q=${encodeURIComponent(q)}`);
     const data = await safeJson(res);
+    if (!res.ok || seq !== finderReqSeq) return;
     renderFinderList(data.resultados, data.resumen);
   } catch (_) {}
-}
-
-function showCitizenRouteCard({ title, detail, routeKey, inDanger }) {
-  const box = document.getElementById("citizenRouteBox");
-  if (!box) return;
-  box.classList.remove("hidden");
-  box.style.borderColor = inDanger ? "rgba(239,68,68,0.65)" : "rgba(56,189,248,0.55)";
-  box.innerHTML = `
-    <div style="font-weight:700;font-size:14.5px;margin-bottom:4px;">${title}</div>
-    <div style="margin-bottom:9px;">${detail}</div>
-    ${routeKey ? `<button type="button" class="btn btn-primary btn-sm" id="btnCitizenViewMap">🗺️ Ver ruta animada en el mapa →</button>` : ""}
-  `;
-  if (routeKey) {
-    document.getElementById("btnCitizenViewMap")?.addEventListener("click", () => {
-      switchTab("ops");
-      displayRouteKey(routeKey, 0);
-    });
-  }
 }
 
 document.getElementById("btnCitizenGoFinder")?.addEventListener("click", () => switchTab("finder"));
 document.getElementById("btnFinderReportSafe")?.addEventListener("click", () => switchTab("citizen"));
 document.getElementById("btnFinderSearch")?.addEventListener("click", loadFamilyFinder);
 document.getElementById("btnFinderRefresh")?.addEventListener("click", loadFamilyFinder);
-document.getElementById("finderInput")?.addEventListener("input", loadFamilyFinder);
-
-document.getElementById("btnCitSimConocoto")?.addEventListener("click", () => {
-  citizenLastPos = { lat: -0.29356, lon: -78.47892 };
-  document.getElementById("sosSector").value = "Mercado de Conocoto";
-  showCitizenRouteCard({
-    title: "📍 Salida recomendada desde Conocoto: PS-11 Parque La Moya",
-    detail: "Camina <strong>1.09 km</strong> (~16 min a pie, o ~33 min en silla de ruedas) por vías seguras. <strong>NO cruces puentes sobre el río San Pedro.</strong>",
-    routeKey: "conocoto_silla",
-    inDanger: false,
-  });
+document.getElementById("finderInput")?.addEventListener("input", () => {
+  if (finderDebounceTimer) clearTimeout(finderDebounceTimer);
+  finderDebounceTimer = setTimeout(loadFamilyFinder, 180);
 });
 
-document.getElementById("btnCitSimLahar")?.addEventListener("click", () => {
-  citizenLastPos = { lat: -0.28473, lon: -78.45713 };
+document.getElementById("btnCitSimConocoto")?.addEventListener("click", async () => {
+  const silla = Boolean(document.getElementById("citSilla")?.checked);
+  document.getElementById("sosSector").value = "Mercado de Conocoto";
+  document.getElementById("sosSilla").checked = silla;
+  await calculateAndShowDynamicRoute(-0.29356, -78.47892, silla, { sourceLabel: "Conocoto", alsoLogChat: false });
+});
+
+document.getElementById("btnCitSimSangolqui")?.addEventListener("click", async () => {
+  const silla = Boolean(document.getElementById("citSilla")?.checked);
+  document.getElementById("sosSector").value = "Sangolquí (-0.3260, -78.4480)";
+  document.getElementById("sosSilla").checked = silla;
+  await calculateAndShowDynamicRoute(-0.326, -78.448, silla, { sourceLabel: "Sangolquí", alsoLogChat: false });
+});
+
+document.getElementById("btnCitSimLahar")?.addEventListener("click", async () => {
+  const silla = Boolean(document.getElementById("citSilla")?.checked);
   document.getElementById("sosSector").value = "Zona Cero · Río San Pedro (-0.28473, -78.45713)";
+  document.getElementById("sosSilla").checked = silla;
   setAlertLevel("roja");
-  showCitizenRouteCard({
-    title: "🚨 ESTÁS EN ZONA DE PELIGRO: Sal de inmediato hacia PS-11 Parque La Moya",
-    detail: "Primero sal perpendicularmente fuera del cauce (~420 m, tramo fucsia) y luego continúa por ruta segura (~1.8 km). <strong>Si no puedes caminar, pide SOS en la tarjeta 2.</strong>",
-    routeKey: "origen_lahar",
-    inDanger: true,
-  });
+  await calculateAndShowDynamicRoute(-0.28473, -78.45713, silla, { sourceLabel: "Zona Cero", alsoLogChat: false });
 });
 
 document.getElementById("btnCitGps")?.addEventListener("click", () => {
@@ -1051,30 +1438,13 @@ document.getElementById("btnCitGps")?.addEventListener("click", () => {
   }
   showToast("Obteniendo tu ubicación GPS...");
   navigator.geolocation.getCurrentPosition(
-    (pos) => {
+    async (pos) => {
       const lat = Number(pos.coords.latitude.toFixed(5));
       const lon = Number(pos.coords.longitude.toFixed(5));
-      citizenLastPos = { lat, lon };
-      const distKm = haversineKm([lat, lon], [-0.295, -78.465]);
-      if (distKm <= 10) {
-        const inDanger = isPointInCotopaxi(lat, lon);
-        document.getElementById("sosSector").value = `GPS (${lat}, ${lon})`;
-        if (inDanger) setAlertLevel("roja");
-        showCitizenRouteCard({
-          title: inDanger ? "🚨 GPS DENTRO DE ZONA DE LAHAR" : "📍 GPS en Valle de los Chillos",
-          detail: `Ubicación: <code>(${lat}, ${lon})</code>. Dirígete hacia <strong>PS-11 Parque La Moya</strong> evitando puentes y ríos.`,
-          routeKey: inDanger ? "origen_lahar" : "conocoto_silla",
-          inDanger,
-        });
-      } else {
-        document.getElementById("sosSector").value = `GPS externo (${lat}, ${lon})`;
-        showCitizenRouteCard({
-          title: `🛰️ Tu GPS real: (${lat}, ${lon})`,
-          detail: `Estás a <strong>${distKm.toFixed(1)} km</strong> del Valle de los Chillos (fuera del área del Cotopaxi). Usa los botones de prueba arriba para simular dentro de la zona.`,
-          routeKey: null,
-          inDanger: false,
-        });
-      }
+      const silla = Boolean(document.getElementById("citSilla")?.checked);
+      document.getElementById("sosSector").value = `GPS (${lat}, ${lon})`;
+      document.getElementById("sosSilla").checked = silla;
+      await calculateAndShowDynamicRoute(lat, lon, silla, { sourceLabel: "GPS Real", alsoLogChat: false });
     },
     (err) => showToast("GPS no disponible: " + err.message),
     { enableHighAccuracy: true, timeout: 10000 }
@@ -1092,7 +1462,15 @@ document.getElementById("sosForm")?.addEventListener("submit", async (e) => {
     const res = await fetch("/api/sos", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ nombre, cantidad, silla_ruedas, lat: citizenLastPos.lat, lon: citizenLastPos.lon, sector, client_id: clientId }),
+      body: JSON.stringify({
+        nombre,
+        cantidad,
+        silla_ruedas,
+        lat: citizenLastPos ? citizenLastPos.lat : null,
+        lon: citizenLastPos ? citizenLastPos.lon : null,
+        sector,
+        client_id: clientId,
+      }),
     });
     const data = await safeJson(res);
     if (!res.ok) throw new Error(data.detail || "No se pudo enviar SOS");
@@ -1226,7 +1604,8 @@ function startAutoDrill() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ punto_id: "PS-11", cupo_restante: 0 }),
       });
-      const data = await res.json();
+      if (!res.ok) return;
+      const data = await safeJson(res);
       renderCapacityStrip(data.cupos_locales);
       renderSafePointsOnMap(data.cupos_locales);
     } catch (_) {}
@@ -1313,6 +1692,7 @@ function appendMessage({ role, text, tools = [], imageUrl = null }) {
     const img = document.createElement("img");
     img.src = imageUrl;
     img.className = "img-preview";
+    img.onload = () => { if (imageUrl.startsWith("blob:")) URL.revokeObjectURL(imageUrl); };
     bubble.appendChild(img);
   }
 
@@ -1416,6 +1796,10 @@ function handleAgentMapResponse(data) {
     renderCapacityStrip(data.cupos_locales);
     renderSafePointsOnMap(data.cupos_locales);
   }
+  if (data.ruta_dinamica) {
+    renderDynamicRoute(data.ruta_dinamica);
+    return;
+  }
   const routeKey = data.route_key || (data.mapa_url ? data.mapa_url.split("/").pop().replace(".html", "") : null);
   if (routeKey && mapDataCache?.rutas_reales?.[routeKey]) {
     displayRouteKey(routeKey, 0);
@@ -1512,9 +1896,10 @@ async function loadInitialData() {
       fetch("/api/cupos"),
       fetch("/api/mapa-datos"),
     ]);
-    const h = await hRes.json();
-    const c = await cRes.json();
-    const m = await mRes.json();
+    if (!hRes.ok || !cRes.ok || !mRes.ok) {
+      throw new Error(`HTTP (${hRes.status}/${cRes.status}/${mRes.status}) cargando sistema`);
+    }
+    const [h, c, m] = await Promise.all([safeJson(hRes), safeJson(cRes), safeJson(mRes)]);
 
     document.getElementById("academicBannerText").textContent = h.aviso_academico;
     document.getElementById("pillModel").textContent = h.modelo_llm;
@@ -1542,7 +1927,8 @@ async function loadInitialData() {
 async function loadCuposTab() {
   try {
     const res = await fetch("/api/cupos");
-    const data = await res.json();
+    if (!res.ok) return;
+    const data = await safeJson(res);
     cuposCache = data;
     renderCuposTab(data);
   } catch (_) {}
@@ -1580,7 +1966,8 @@ function renderCuposTab(data) {
 async function loadAuditTab() {
   try {
     const res = await fetch("/api/evaluacion");
-    const rep = await res.json();
+    if (!res.ok) return;
+    const rep = await safeJson(res);
     if (!rep.disponible) return;
     const j = rep.practica_7_llm_as_judge;
     document.getElementById("judgeKpis").innerHTML = `
@@ -1654,35 +2041,54 @@ dropzone.addEventListener("drop", (e) => {
 });
 
 document.getElementById("btnFillMoya").addEventListener("click", async () => {
-  const res = await fetch("/api/simular-llenado", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ punto_id: "PS-11", cupo_restante: 0 }),
-  });
-  const data = await res.json();
-  renderCapacityStrip(data.cupos_locales);
-  renderSafePointsOnMap(data.cupos_locales);
-  loadCuposTab();
-  showToast("🔴 PS-11 Parque La Moya marcado con 0 cupos. Prueba recalcular ruta.");
+  try {
+    const res = await fetch("/api/simular-llenado", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ punto_id: "PS-11", cupo_restante: 0 }),
+    });
+    const data = await safeJson(res);
+    if (!res.ok) throw new Error(data.detail || "No se pudo simular llenado");
+    renderCapacityStrip(data.cupos_locales);
+    renderSafePointsOnMap(data.cupos_locales);
+    loadCuposTab();
+    showToast("🔴 PS-11 Parque La Moya marcado con 0 cupos. Prueba recalcular ruta.");
+  } catch (err) {
+    showToast("Error: " + err.message);
+  }
 });
 
 document.getElementById("btnResetSim").addEventListener("click", async () => {
-  stopAutoDrill();
-  stopLaharTimer();
-  renderLaharFront(0);
-  setAlertLevel("normal");
-  const res = await fetch("/api/reiniciar", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ limpiar_registro: true }),
-  });
-  const data = await res.json();
-  renderCapacityStrip(data.cupos_locales);
-  renderSafePointsOnMap(data.cupos_locales);
-  pollLiveState();
-  loadFamilyFinder();
-  loadCuposTab();
-  showToast("♻️ Cupos restaurados y simulación reiniciada.");
+  try {
+    const res = await fetch("/api/reiniciar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ limpiar_registro: true }),
+    });
+    const data = await safeJson(res);
+    if (!res.ok) throw new Error(data.detail || "No se pudo reiniciar");
+
+    stopAutoDrill();
+    stopLaharTimer();
+    stopVehicleAnim();
+    lastCitizenOrigin = null;
+    citizenLastPos = null;
+    if (activeRouteLayer) activeRouteLayer.clearLayers();
+    if (activeBlockagesLayer) activeBlockagesLayer.clearLayers();
+    if (clickPinMarker) { liveMap.removeLayer(clickPinMarker); clickPinMarker = null; }
+    vehicleHud.classList.add("hidden");
+    renderBlockagesOnMap([]);
+    renderLaharFront(0);
+    setAlertLevel("normal");
+    renderCapacityStrip(data.cupos_locales);
+    renderSafePointsOnMap(data.cupos_locales);
+    pollLiveState();
+    loadFamilyFinder();
+    loadCuposTab();
+    showToast("♻️ Cupos restaurados y simulación reiniciada.");
+  } catch (err) {
+    showToast("Error reiniciando: " + err.message);
+  }
 });
 
 document.getElementById("chkSoloChillos").addEventListener("change", () => { if (cuposCache) renderCuposTab(cuposCache); });
@@ -1690,10 +2096,12 @@ document.getElementById("btnRefreshCupos").addEventListener("click", loadCuposTa
 document.getElementById("btnDownloadLog").addEventListener("click", () => {
   const txt = document.getElementById("registroBox").textContent;
   const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
+  const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
+  a.href = blobUrl;
   a.download = "registro_evacuados.txt";
   a.click();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
 });
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -1704,16 +2112,16 @@ function buildSosFallbackText() {
   const cantidad = document.getElementById("sosCantidad")?.value || "1";
   const sector = document.getElementById("sosSector")?.value.trim() || "Valle de los Chillos";
   const silla = document.getElementById("sosSilla")?.checked ? "SI (Silla de ruedas / Mov. reducida)" : "No";
-  const lat = citizenLastPos.lat;
-  const lon = citizenLastPos.lon;
+  const gpsLine = citizenLastPos
+    ? `GPS: ${citizenLastPos.lat}, ${citizenLastPos.lon}\nMapa: https://maps.google.com/?q=${citizenLastPos.lat},${citizenLastPos.lon}`
+    : "GPS: No capturado (indicar sector manualmente)";
   return (
     `🆘 ALERTA SOS RUTA SEGURA (COTOPAXI)\n` +
     `Nombre: ${nombre}\n` +
     `Personas: ${cantidad}\n` +
     `Silla de ruedas: ${silla}\n` +
     `Sector: ${sector}\n` +
-    `GPS: ${lat}, ${lon}\n` +
-    `Mapa: https://maps.google.com/?q=${lat},${lon}`
+    gpsLine
   );
 }
 

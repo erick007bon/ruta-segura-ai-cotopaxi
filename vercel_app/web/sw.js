@@ -1,13 +1,16 @@
-const CACHE_STATIC = "ruta-segura-static-v2";
-const CACHE_DATA = "ruta-segura-data-v2";
+const CACHE_STATIC = "ruta-segura-static-v3";
+const CACHE_DATA = "ruta-segura-data-v3";
 
-const PRECACHE_URLS = [
+const PRECACHE_STATIC = [
   "/",
   "/manifest.json",
   "/static/styles.css",
   "/static/app.js",
   "/static/cotopaxi-bg.webp",
-  "/static/icon-coe.svg",
+  "/static/icon-coe.svg"
+];
+
+const PRECACHE_DATA = [
   "/api/mapa-datos",
   "/api/cupos",
   "/api/health"
@@ -15,7 +18,10 @@ const PRECACHE_URLS = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_STATIC).then((cache) => cache.addAll(PRECACHE_URLS).catch(() => null))
+    Promise.all([
+      caches.open(CACHE_STATIC).then((cache) => cache.addAll(PRECACHE_STATIC).catch(() => null)),
+      caches.open(CACHE_DATA).then((cache) => cache.addAll(PRECACHE_DATA).catch(() => null)),
+    ])
   );
   self.skipWaiting();
 });
@@ -39,12 +45,13 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Datos geográficos y cupos: Network-First con respaldo offline en caché
+  // Datos geográficos y cupos: Network-First con respaldo offline en CACHE_DATA
   if (
     url.pathname === "/api/mapa-datos" ||
     url.pathname === "/api/cupos" ||
     url.pathname === "/api/health" ||
-    url.pathname === "/api/buscar-familiar"
+    url.pathname === "/api/buscar-familiar" ||
+    url.pathname === "/api/bloqueos"
   ) {
     event.respondWith(
       fetch(req)
@@ -55,15 +62,15 @@ self.addEventListener("fetch", (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(req))
+        .catch(() => caches.match(req, { cacheName: CACHE_DATA }))
     );
     return;
   }
 
-  // App shell y estáticos: Stale-While-Revalidate + fallback a "/" offline
+  // App shell y estáticos: Stale-While-Revalidate + fallback offline
   if (url.pathname === "/" || url.pathname.startsWith("/static/") || url.pathname === "/manifest.json") {
     event.respondWith(
-      caches.match(req).then((cached) => {
+      caches.match(req, { cacheName: CACHE_STATIC }).then((cached) => {
         const fetched = fetch(req)
           .then((res) => {
             if (res.ok) {

@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import html as html_lib
 import json
+import logging
 import os
 import re
+import threading
 import unicodedata
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -18,15 +21,22 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel
 
+try:
+    from .fast_router import FastRouter
+except ImportError:
+    from fast_router import FastRouter
+
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR.parent / "web"
 DATA_DIR = BASE_DIR / "data"
 BUNDLE_PATH = DATA_DIR / "vercel_bundle.json"
+GRAPH_GZ_PATH = DATA_DIR / "chillos_graph.json.gz"
 DEMO_IMG_PATH = DATA_DIR / "lista_brigada_conocoto.png"
 
 BUNDLE: dict[str, Any] = json.loads(BUNDLE_PATH.read_text(encoding="utf-8"))
 AVISO_ACADEMICO: str = BUNDLE["aviso_academico"]
 MODELO_LLM: str = BUNDLE["modelo_llm"]
+FAST_ROUTER = FastRouter(GRAPH_GZ_PATH)
 
 app = FastAPI(title="Ruta Segura COE — Vercel Edition", version="2.0.0")
 app.add_middleware(
@@ -40,6 +50,9 @@ if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
 # Estado en memoria (por instancia serverless) + Sync en vivo opcional vía Upstash Redis REST
+_STATE_LOCK = threading.RLock()
+_LOGGER = logging.getLogger("ruta_segura_vercel")
+_REDIS_LAST_OK: Optional[bool] = None
 _SESSIONS: dict[str, list[types.Content]] = {}
 _REGISTRO_LINEAS: list[str] = []
 _LIVE_STATE: dict[str, Any] = {
@@ -56,7 +69,14 @@ def _has_upstash() -> bool:
     return bool(os.environ.get("UPSTASH_REDIS_REST_URL", "").strip() and os.environ.get("UPSTASH_REDIS_REST_TOKEN", "").strip())
 
 
+def _sync_backend_label() -> str:
+    if not _has_upstash():
+        return "realtime-memory"
+    return "upstash-redis-degraded" if _REDIS_LAST_OK is False else "upstash-redis"
+
+
 def _redis_sync_get() -> Optional[dict]:
+    global _REDIS_LAST_OK
     url = os.environ.get("UPSTASH_REDIS_REST_URL", "").strip()
     tok = os.environ.get("UPSTASH_REDIS_REST_TOKEN", "").strip()
     if not url or not tok:
@@ -69,12 +89,16 @@ def _redis_sync_get() -> Optional[dict]:
         )
         with urllib.request.urlopen(req, timeout=2.5) as r:
             res = json.loads(r.read().decode()).get("result")
+            _REDIS_LAST_OK = True
             return json.loads(res) if res else None
-    except Exception:
+    except Exception as exc:
+        _REDIS_LAST_OK = False
+        _LOGGER.warning("Redis GET error: %s", exc)
         return None
 
 
 def _redis_sync_set(payload: dict) -> None:
+    global _REDIS_LAST_OK
     url = os.environ.get("UPSTASH_REDIS_REST_URL", "").strip()
     tok = os.environ.get("UPSTASH_REDIS_REST_TOKEN", "").strip()
     if not url or not tok:
@@ -89,8 +113,10 @@ def _redis_sync_set(payload: dict) -> None:
             method="POST",
         )
         urllib.request.urlopen(req, timeout=2.5).read()
-    except Exception:
-        pass
+        _REDIS_LAST_OK = True
+    except Exception as exc:
+        _REDIS_LAST_OK = False
+        _LOGGER.warning("Redis SET error: %s", exc)
 
 
 def _personas_iniciales() -> list[dict]:
@@ -128,6 +154,7 @@ def _personas_iniciales() -> list[dict]:
 
 
 _PERSONAS_REGISTRO: list[dict] = _personas_iniciales()
+_BLOQUEOS: list[dict] = []
 
 
 def _resumen_personas() -> dict:
@@ -144,7 +171,12 @@ def _resumen_personas() -> dict:
 
 def _sos_activos_ordenados() -> list[dict]:
     activos = [p for p in _PERSONAS_REGISTRO if p.get("estado") in ("SOS_PENDIENTE", "EN_CAMINO")]
-    activos.sort(key=lambda x: (0 if x.get("estado") == "SOS_PENDIENTE" else 1, 0 if x.get("silla_ruedas") else 1))
+    activos.sort(
+        key=lambda x: (
+            0 if x.get("estado") == "SOS_PENDIENTE" else 1,
+            -int(x.get("puntaje_triaje", 50 if x.get("silla_ruedas") else 10)),
+        )
+    )
     return activos
 
 
@@ -156,6 +188,9 @@ def _vista_publica_persona(p: dict) -> dict:
         "cantidad": p.get("cantidad", 1),
         "silla_ruedas": bool(p.get("silla_ruedas", False)),
         "estado": p["estado"],
+        "prioridad": p.get("prioridad", "P2 URGENTE" if p.get("silla_ruedas") else "P3 ESTÁNDAR"),
+        "puntaje_triaje": int(p.get("puntaje_triaje", 50 if p.get("silla_ruedas") else 10)),
+        "motivo_triaje": p.get("motivo_triaje", "Registro operativo"),
         "punto_seguro_id": p.get("punto_seguro_id") or "",
         "punto_seguro_nombre": p.get("punto_seguro_nombre") or "Pendiente de asignación",
         "sector": p.get("sector") or "Valle de los Chillos",
@@ -165,27 +200,30 @@ def _vista_publica_persona(p: dict) -> dict:
 
 
 def _bump_live_state(event_msg: str, client_id: str = "srv", alert_level: Optional[str] = None, lahar_minutes: Optional[int] = None) -> dict:
-    _LIVE_STATE["version"] = int(_LIVE_STATE.get("version", 0)) + 1
-    if alert_level in ("normal", "amarilla", "naranja", "roja"):
-        _LIVE_STATE["alert_level"] = alert_level
-    if lahar_minutes is not None:
-        _LIVE_STATE["lahar_minutes"] = max(0, min(60, int(lahar_minutes)))
-    _LIVE_STATE["last_event"] = event_msg
-    _LIVE_STATE["client_id"] = client_id
-    _LIVE_STATE["updated_at"] = datetime.now().isoformat(timespec="seconds")
-    snap = {
-        **_LIVE_STATE,
-        "cupos_locales": _cupos_locales_resumen(),
-        "registro_lineas": list(_REGISTRO_LINEAS),
-        "registro_count": len(_REGISTRO_LINEAS),
-        "personas_full": list(_PERSONAS_REGISTRO),
-        "sos_lista": _sos_activos_ordenados(),
-        "personas_publicas": [_vista_publica_persona(p) for p in _PERSONAS_REGISTRO],
-        "resumen_personas": _resumen_personas(),
-        "sync_backend": "upstash-redis" if _has_upstash() else "realtime-memory",
-    }
-    _redis_sync_set(snap)
-    return snap
+    with _STATE_LOCK:
+        _LIVE_STATE["version"] = int(_LIVE_STATE.get("version", 0)) + 1
+        if alert_level in ("normal", "amarilla", "naranja", "roja"):
+            _LIVE_STATE["alert_level"] = alert_level
+        if lahar_minutes is not None:
+            _LIVE_STATE["lahar_minutes"] = max(0, min(60, int(lahar_minutes)))
+        _LIVE_STATE["last_event"] = event_msg
+        _LIVE_STATE["client_id"] = client_id
+        _LIVE_STATE["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        snap = {
+            **_LIVE_STATE,
+            "cupos_estado": {k: dict(v) for k, v in _CUPOS_ESTADO.items()},
+            "cupos_locales": _cupos_locales_resumen(),
+            "registro_lineas": list(_REGISTRO_LINEAS),
+            "registro_count": len(_REGISTRO_LINEAS),
+            "personas_full": list(_PERSONAS_REGISTRO),
+            "sos_lista": _sos_activos_ordenados(),
+            "personas_publicas": [_vista_publica_persona(p) for p in _PERSONAS_REGISTRO],
+            "resumen_personas": _resumen_personas(),
+            "bloqueos": list(_BLOQUEOS),
+            "sync_backend": _sync_backend_label(),
+        }
+        _redis_sync_set(snap)
+        return snap
 
 
 def _estado_cupos_inicial() -> dict[str, dict]:
@@ -306,7 +344,67 @@ def _tool_buscar_lugar_seguro(consulta: str) -> str:
     )
 
 
-def _tool_ruta_evacuacion(origen_nombre: str, silla_ruedas: bool = False) -> tuple[str, str]:
+_COORD_RE = re.compile(r"(-0\.\d+)\s*[,;\s]\s*(-78\.\d+)")
+
+
+def _resolver_coord_desde_texto(origen_nombre: str) -> Optional[tuple[float, float]]:
+    m = _COORD_RE.search(origen_nombre)
+    if m:
+        return float(m.group(1)), float(m.group(2))
+    q = _norm(origen_nombre)
+    refs = {
+        "conocoto": (-0.29356, -78.47892),
+        "mercado": (-0.29356, -78.47892),
+        "san pedro": (-0.28473, -78.45713),
+        "laderas": (-0.28473, -78.45713),
+        "lahar": (-0.28473, -78.45713),
+        "armenia": (-0.2750, -78.4680),
+        "sangolqui": (-0.3260, -78.4480),
+        "san rafael": (-0.3055, -78.4565),
+        "puengasi": (-0.2440, -78.4900),
+    }
+    for k, coord in refs.items():
+        if k in q:
+            return coord
+    return None
+
+
+def _tool_ruta_evacuacion(origen_nombre: str, silla_ruedas: bool = False) -> tuple[str, str, Optional[dict]]:
+    coord = _resolver_coord_desde_texto(origen_nombre)
+    if coord is not None:
+        din = FAST_ROUTER.calcular_ruta_dinamica(
+            coord[0], coord[1], _CUPOS_ESTADO, silla_ruedas=silla_ruedas, blocked_zones=_BLOQUEOS
+        )
+        if din.get("en_cobertura") and not din.get("bloqueada_sin_alternativa"):
+            dest = din["destino"]
+            pasos_txt = " → ".join(p["texto"] for p in din["instrucciones"][:4])
+            lineas = [
+                AVISO_ACADEMICO,
+                f"Origen real medido: ({din['origen']['lat']}, {din['origen']['lon']}) | Borde lahar: {din['riesgo']['dist_lahar_m']} m ({din['riesgo']['nivel']})",
+            ]
+            if din["riesgo"]["en_lahar"]:
+                lineas.append(f"ALERTA: Estás DENTRO de la zona de lahar. Paso 1: sal inmediatamente ({din['distancia_escape_m']} m) alejándote de ríos y puentes.")
+            lineas.extend([
+                f"Punto seguro más cercano: {dest['nombre']} ({dest['id']}) — {dest['direccion']}",
+                f"Cupos disponibles: {dest['cupo_disponible']:,} | Distancia real Dijkstra: {din['distancia_km']} km | Tiempo: {din['tiempo_min']} min ({din['velocidad_kmh']} km/h)",
+                f"Rumbo brújula: {din['rumbo_brujula']['grados']}° {din['rumbo_brujula']['cardinal']} ({din['rumbo_brujula']['distancia_linea_km']} km en línea recta)",
+                f"Primeras indicaciones: {pasos_txt}",
+                f"Cumple límite de 30 min a pie: {'SÍ' if din['cumple_limite_30_min'] else 'NO (supera 30 min)'}",
+            ])
+            if silla_ruedas or din["requiere_vehiculo_brigada"]:
+                lineas.append("PROTOCOLO (Sección 6): Requiere apoyo/vehículo de brigada si supera 1 km en silla de ruedas o 30 min a pie.")
+            comp = din["comparativa_grafo_completo"]
+            lineas.append(f"Comparativa grafo completo: {comp['distancia_km']} km (cruza lahar sin filtro: {'SÍ' if comp['cruza_zona_lahar'] else 'No'}).")
+            return "\n".join(lineas), None, din
+        if not din.get("en_cobertura"):
+            return (
+                f"{AVISO_ACADEMICO}\n"
+                f"Ubicación fuera del grafo local del Valle de los Chillos ({din.get('error')}). "
+                f"Punto seguro de referencia más cercano: {din['destino']['nombre']} ({din['rumbo_brujula']['distancia_linea_km']} km hacia el {din['rumbo_brujula']['cardinal']}).",
+                "",
+                din,
+            )
+
     q = _norm(origen_nombre)
     if "san pedro" in q or "lahar" in q or "-0.284" in q:
         key = "origen_lahar"
@@ -343,7 +441,7 @@ def _tool_ruta_evacuacion(origen_nombre: str, silla_ruedas: bool = False) -> tup
         f"Comparativa grafo completo: {comp['distancia_km']} km (cruza zona de lahar: {'SÍ' if comp['cruza_zona_lahar'] else 'No'})."
     )
     lineas.append(f"Mapa interactivo: /api/mapa-ruta/{key}")
-    return "\n".join(lineas), f"/api/mapa-ruta/{key}"
+    return "\n".join(lineas), f"/api/mapa-ruta/{key}", None
 
 
 def _tool_ruta_brigada() -> tuple[str, str]:
@@ -476,6 +574,7 @@ def _run_chat_turn(mensaje: str, thread_id: str) -> dict:
 
     tools_usadas: list[str] = []
     mapa_url: Optional[str] = None
+    ruta_dinamica: Optional[dict] = None
     cfg = types.GenerateContentConfig(
         system_instruction=_SYSTEM_PROMPT,
         temperature=0.0,
@@ -501,10 +600,12 @@ def _run_chat_turn(mensaje: str, thread_id: str) -> dict:
             elif fname == "buscar_lugar_seguro":
                 out = _tool_buscar_lugar_seguro(args.get("consulta", ""))
             elif fname == "ruta_evacuacion":
-                out, m_url = _tool_ruta_evacuacion(
+                out, m_url, din = _tool_ruta_evacuacion(
                     args.get("origen_nombre", mensaje), bool(args.get("silla_ruedas", False))
                 )
-                mapa_url = m_url
+                mapa_url = m_url or None
+                if din and din.get("en_cobertura"):
+                    ruta_dinamica = din
             elif fname == "registrar_evacuado":
                 out = _tool_registrar_evacuado(**args)
             else:
@@ -524,6 +625,7 @@ def _run_chat_turn(mensaje: str, thread_id: str) -> dict:
         "tools_usadas": tools_usadas,
         "mapa_url": mapa_url,
         "route_key": Path(mapa_url).name if mapa_url else None,
+        "ruta_dinamica": ruta_dinamica,
         "mapa_filename": Path(mapa_url).name + ".html" if mapa_url else None,
         "cupos_locales": _cupos_locales_resumen(),
     }
@@ -625,9 +727,9 @@ def api_health():
         "status": "ok",
         "equipo": "Grupo AutomataUG — Equipo 5 (Ruta Segura)",
         "modelo_llm": MODELO_LLM,
-        "modelo_embedding": BUNDLE["modelo_embedding"],
+        "modelo_embedding": "TF-token lexical (serverless)",
         "api_key_configurada": bool(_get_api_key()),
-        "sync_backend": "upstash-redis" if _has_upstash() else "realtime-memory",
+        "sync_backend": _sync_backend_label(),
         "aviso_academico": AVISO_ACADEMICO,
         "grafo_stats": BUNDLE["grafo_stats"],
     }
@@ -638,7 +740,12 @@ def api_chat(req: ChatReq):
     if not req.mensaje.strip():
         raise HTTPException(status_code=400, detail="Mensaje vacío.")
     try:
-        return _run_chat_turn(req.mensaje, req.thread_id)
+        _sync_from_redis_if_newer()
+        before_reg = len(_REGISTRO_LINEAS)
+        res = _run_chat_turn(req.mensaje, req.thread_id)
+        if len(_REGISTRO_LINEAS) > before_reg:
+            _bump_live_state("Registro de evacuado vía asistente COE")
+        return res
     except HTTPException:
         raise
     except Exception as exc:
@@ -680,25 +787,43 @@ def api_cupos():
 
 @app.post("/api/simular-llenado")
 def api_simular_llenado(req: SimLlenadoReq):
-    _sync_from_redis_if_newer()
-    if req.punto_id not in _CUPOS_ESTADO:
-        raise HTTPException(status_code=404, detail="Punto seguro no encontrado.")
-    ps = _CUPOS_ESTADO[req.punto_id]
-    ps["cupo_disponible"] = max(0, int(req.cupo_restante))
-    ps["ocupados"] = ps["capacidad_max"] - ps["cupo_disponible"]
-    _bump_live_state(f"{req.punto_id} actualizado a {ps['cupo_disponible']} cupos")
-    return {"ok": True, "actualizado": ps, "cupos_locales": _cupos_locales_resumen()}
+    with _STATE_LOCK:
+        _sync_from_redis_if_newer()
+        if req.punto_id not in _CUPOS_ESTADO:
+            raise HTTPException(status_code=404, detail="Punto seguro no encontrado.")
+        ps = _CUPOS_ESTADO[req.punto_id]
+        ps["cupo_disponible"] = max(0, min(int(ps["capacidad_max"]), int(req.cupo_restante)))
+        ps["ocupados"] = int(ps["capacidad_max"]) - ps["cupo_disponible"]
+        _bump_live_state(f"{req.punto_id} actualizado a {ps['cupo_disponible']} cupos")
+        return {"ok": True, "actualizado": ps, "cupos_locales": _cupos_locales_resumen()}
 
 
 @app.post("/api/reiniciar")
 def api_reiniciar(req: ReiniciarReq):
-    global _CUPOS_ESTADO, _PERSONAS_REGISTRO
-    _CUPOS_ESTADO = _estado_cupos_inicial()
-    _PERSONAS_REGISTRO = _personas_iniciales()
-    if req.limpiar_registro:
-        _REGISTRO_LINEAS.clear()
-    _bump_live_state("Simulación y cupos reiniciados", alert_level="normal", lahar_minutes=0)
-    return {"ok": True, "cupos_locales": _cupos_locales_resumen()}
+    global _CUPOS_ESTADO, _PERSONAS_REGISTRO, _BLOQUEOS
+    with _STATE_LOCK:
+        _sync_from_redis_if_newer()
+        _CUPOS_ESTADO = _estado_cupos_inicial()
+        _PERSONAS_REGISTRO = _personas_iniciales()
+        _BLOQUEOS = []
+        if req.limpiar_registro:
+            _REGISTRO_LINEAS.clear()
+        _bump_live_state("Simulación y cupos reiniciados", alert_level="normal", lahar_minutes=0)
+        return {"ok": True, "cupos_locales": _cupos_locales_resumen(), "bloqueos": []}
+
+
+class RutaDinamicaReq(BaseModel):
+    lat: float
+    lon: float
+    silla_ruedas: bool = False
+
+
+class BloqueoReq(BaseModel):
+    lat: float
+    lon: float
+    motivo: str = "Puente / Vía cerrada"
+    radio_m: float = 80.0
+    client_id: str = "brigada"
 
 
 class LiveEventReq(BaseModel):
@@ -712,9 +837,9 @@ class SosReq(BaseModel):
     nombre: str
     cantidad: int = 1
     silla_ruedas: bool = False
-    lat: float = -0.29356
-    lon: float = -78.47892
-    sector: str = "Zona Cero / Valle de los Chillos"
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    sector: str = "Valle de los Chillos"
     client_id: str = "citizen"
 
 
@@ -734,22 +859,30 @@ class SosEstadoReq(BaseModel):
 
 
 def _sync_from_redis_if_newer() -> Optional[dict]:
-    global _PERSONAS_REGISTRO, _REGISTRO_LINEAS
+    global _PERSONAS_REGISTRO, _REGISTRO_LINEAS, _BLOQUEOS
     remote = _redis_sync_get()
     if remote and int(remote.get("version", 0)) > int(_LIVE_STATE.get("version", 0)):
-        _LIVE_STATE["version"] = int(remote["version"])
-        _LIVE_STATE["alert_level"] = remote.get("alert_level", "normal")
-        _LIVE_STATE["lahar_minutes"] = int(remote.get("lahar_minutes", 0))
-        _LIVE_STATE["last_event"] = remote.get("last_event", "")
-        _LIVE_STATE["client_id"] = remote.get("client_id", "remote")
-        _LIVE_STATE["updated_at"] = remote.get("updated_at", _LIVE_STATE["updated_at"])
-        for cp in remote.get("cupos_locales", []):
-            if cp["id"] in _CUPOS_ESTADO:
-                _CUPOS_ESTADO[cp["id"]].update(cp)
-        if isinstance(remote.get("personas_full"), list):
-            _PERSONAS_REGISTRO = list(remote["personas_full"])
-        if isinstance(remote.get("registro_lineas"), list):
-            _REGISTRO_LINEAS = list(remote["registro_lineas"])
+        with _STATE_LOCK:
+            _LIVE_STATE["version"] = int(remote["version"])
+            _LIVE_STATE["alert_level"] = remote.get("alert_level", "normal")
+            _LIVE_STATE["lahar_minutes"] = int(remote.get("lahar_minutes", 0))
+            _LIVE_STATE["last_event"] = remote.get("last_event", "")
+            _LIVE_STATE["client_id"] = remote.get("client_id", "remote")
+            _LIVE_STATE["updated_at"] = remote.get("updated_at", _LIVE_STATE["updated_at"])
+            if isinstance(remote.get("cupos_estado"), dict):
+                for pid, cp in remote["cupos_estado"].items():
+                    if pid in _CUPOS_ESTADO and isinstance(cp, dict):
+                        _CUPOS_ESTADO[pid].update(cp)
+            else:
+                for cp in remote.get("cupos_locales", []):
+                    if cp["id"] in _CUPOS_ESTADO:
+                        _CUPOS_ESTADO[cp["id"]].update(cp)
+            if isinstance(remote.get("personas_full"), list):
+                _PERSONAS_REGISTRO = list(remote["personas_full"])
+            if isinstance(remote.get("registro_lineas"), list):
+                _REGISTRO_LINEAS = list(remote["registro_lineas"])
+            if isinstance(remote.get("bloqueos"), list):
+                _BLOQUEOS = list(remote["bloqueos"])
         return remote
     return None
 
@@ -764,135 +897,211 @@ def api_live_state():
         "sos_lista": _sos_activos_ordenados(),
         "personas_publicas": [_vista_publica_persona(p) for p in _PERSONAS_REGISTRO],
         "resumen_personas": _resumen_personas(),
-        "sync_backend": "upstash-redis" if _has_upstash() else "realtime-memory",
+        "bloqueos": list(_BLOQUEOS),
+        "sync_backend": _sync_backend_label(),
     }
+
+
+@app.post("/api/ruta-dinamica")
+def api_ruta_dinamica(req: RutaDinamicaReq):
+    _sync_from_redis_if_newer()
+    res = FAST_ROUTER.calcular_ruta_dinamica(
+        req.lat,
+        req.lon,
+        _CUPOS_ESTADO,
+        silla_ruedas=req.silla_ruedas,
+        blocked_zones=_BLOQUEOS,
+    )
+    res["bloqueos_activos"] = list(_BLOQUEOS)
+    return res
+
+
+@app.get("/api/bloqueos")
+def api_get_bloqueos():
+    _sync_from_redis_if_newer()
+    return {"bloqueos": list(_BLOQUEOS)}
+
+
+@app.post("/api/bloqueos")
+def api_add_bloqueo(req: BloqueoReq):
+    with _STATE_LOCK:
+        _sync_from_redis_if_newer()
+        bid = f"blk_{datetime.now().strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        item = {
+            "id": bid,
+            "lat": round(float(req.lat), 5),
+            "lon": round(float(req.lon), 5),
+            "motivo": req.motivo.strip() or "Vía / Puente cerrado",
+            "radio_m": max(30.0, min(300.0, float(req.radio_m))),
+            "hora": datetime.now().strftime("%H:%M"),
+        }
+        _BLOQUEOS.append(item)
+        _bump_live_state(f"🚧 Vía bloqueada: {item['motivo']}", client_id=req.client_id)
+        return {"ok": True, "bloqueo": item, "bloqueos": list(_BLOQUEOS)}
+
+
+@app.delete("/api/bloqueos/{bid}")
+def api_del_bloqueo(bid: str):
+    global _BLOQUEOS
+    with _STATE_LOCK:
+        _sync_from_redis_if_newer()
+        _BLOQUEOS = [b for b in _BLOQUEOS if b["id"] != bid]
+        _bump_live_state("🚧 Bloqueo de vía retirado")
+        return {"ok": True, "bloqueos": list(_BLOQUEOS)}
 
 
 @app.post("/api/live-event")
 def api_live_event(req: LiveEventReq):
-    _sync_from_redis_if_newer()
-    return _bump_live_state(
-        req.event_msg,
-        client_id=req.client_id,
-        alert_level=req.alert_level,
-        lahar_minutes=req.lahar_minutes,
-    )
+    with _STATE_LOCK:
+        _sync_from_redis_if_newer()
+        return _bump_live_state(
+            req.event_msg,
+            client_id=req.client_id,
+            alert_level=req.alert_level,
+            lahar_minutes=req.lahar_minutes,
+        )
 
 
 @app.post("/api/sos")
 def api_crear_sos(req: SosReq):
-    _sync_from_redis_if_newer()
-    nombre = req.nombre.strip()
-    if not nombre:
-        raise HTTPException(status_code=400, detail="Por favor escribe tu nombre para enviar el SOS.")
-    ps_rec = _CUPOS_ESTADO["PS-11"] if _CUPOS_ESTADO["PS-11"]["cupo_disponible"] > 0 else _CUPOS_ESTADO["PS-28"]
-    sos_id = f"sos_{datetime.now().strftime('%H%M%S')}_{len(_PERSONAS_REGISTRO) + 1}"
-    item = {
-        "id": sos_id,
-        "nombre": nombre,
-        "cantidad": max(1, int(req.cantidad)),
-        "silla_ruedas": bool(req.silla_ruedas),
-        "estado": "SOS_PENDIENTE",
-        "punto_seguro_id": ps_rec["id"],
-        "punto_seguro_nombre": ps_rec["nombre"],
-        "sector": req.sector.strip() or "Valle de los Chillos",
-        "lat": float(req.lat),
-        "lon": float(req.lon),
-        "hora_actualizacion": datetime.now().strftime("%H:%M"),
-        "responsable": "Esperando brigada",
-    }
-    _PERSONAS_REGISTRO.insert(0, item)
-    _bump_live_state(
-        f"🆘 SOS recibido: {nombre} ({item['cantidad']} pers.{' · Silla de ruedas' if item['silla_ruedas'] else ''})",
-        client_id=req.client_id,
-        alert_level="roja",
-    )
-    return {"ok": True, "sos": item, "recomendado": ps_rec}
+    with _STATE_LOCK:
+        _sync_from_redis_if_newer()
+        nombre = req.nombre.strip()
+        if not nombre:
+            raise HTTPException(status_code=400, detail="Por favor escribe tu nombre para enviar el SOS.")
+        triaje = FAST_ROUTER.calcular_triaje_sos(req.lat, req.lon, req.cantidad, req.silla_ruedas)
+
+        ps_rec = None
+        if req.lat is not None and req.lon is not None:
+            dyn = FAST_ROUTER.calcular_ruta_dinamica(
+                req.lat, req.lon, _CUPOS_ESTADO, silla_ruedas=req.silla_ruedas, blocked_zones=_BLOQUEOS
+            )
+            if dyn.get("destino"):
+                ps_rec = dyn["destino"]
+        if not ps_rec:
+            avail = [p for p in _cupos_locales_resumen() if p["cupo_disponible"] > 0]
+            ps_rec = avail[0] if avail else _CUPOS_ESTADO["PS-11"]
+
+        sos_id = f"sos_{datetime.now().strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        item = {
+            "id": sos_id,
+            "nombre": nombre,
+            "cantidad": max(1, int(req.cantidad)),
+            "silla_ruedas": bool(req.silla_ruedas),
+            "estado": "SOS_PENDIENTE",
+            "prioridad": triaje["prioridad"],
+            "puntaje_triaje": triaje["puntaje_triaje"],
+            "motivo_triaje": triaje["motivo_triaje"],
+            "en_lahar": triaje["en_lahar"],
+            "dist_lahar_m": triaje["dist_lahar_m"],
+            "punto_seguro_id": ps_rec["id"],
+            "punto_seguro_nombre": ps_rec["nombre"],
+            "sector": req.sector.strip() or "Valle de los Chillos",
+            "lat": float(req.lat) if req.lat is not None else None,
+            "lon": float(req.lon) if req.lon is not None else None,
+            "hora_actualizacion": datetime.now().strftime("%H:%M"),
+            "responsable": "Esperando brigada",
+        }
+        _PERSONAS_REGISTRO.insert(0, item)
+        _bump_live_state(
+            f"🆘 [{triaje['prioridad']}] SOS: {nombre} ({item['cantidad']} pers.)",
+            client_id=req.client_id,
+            alert_level="roja",
+        )
+        return {"ok": True, "sos": item, "recomendado": ps_rec}
 
 
 @app.post("/api/estoy-a-salvo")
 def api_estoy_a_salvo(req: EstoyASalvoReq):
-    _sync_from_redis_if_newer()
-    nombre = req.nombre.strip()
-    if not nombre:
-        raise HTTPException(status_code=400, detail="Escribe tu nombre para registrarte como a salvo.")
-    pid = req.punto_seguro_id if req.punto_seguro_id in _CUPOS_ESTADO else "PS-11"
-    ps = _CUPOS_ESTADO[pid]
-    cant = max(1, int(req.cantidad))
-    if ps["cupo_disponible"] >= cant:
-        ps["cupo_disponible"] -= cant
-        ps["ocupados"] += cant
-    hora = datetime.now().strftime("%H:%M")
+    with _STATE_LOCK:
+        _sync_from_redis_if_newer()
+        nombre = req.nombre.strip()
+        if not nombre:
+            raise HTTPException(status_code=400, detail="Escribe tu nombre para registrarte como a salvo.")
+        pid = req.punto_seguro_id if req.punto_seguro_id in _CUPOS_ESTADO else "PS-11"
+        ps = _CUPOS_ESTADO[pid]
+        cant = max(1, int(req.cantidad))
+        prev_disp = int(ps["cupo_disponible"])
+        deduct = min(cant, prev_disp)
+        ps["cupo_disponible"] = prev_disp - deduct
+        ps["ocupados"] = int(ps["ocupados"]) + deduct
+        sobrecupo = cant > prev_disp
+        hora = datetime.now().strftime("%H:%M")
 
-    existente = next((p for p in _PERSONAS_REGISTRO if _norm(p["nombre"]) == _norm(nombre)), None)
-    if existente:
-        existente["estado"] = "A_SALVO"
-        existente["cantidad"] = cant
-        existente["punto_seguro_id"] = pid
-        existente["punto_seguro_nombre"] = ps["nombre"]
-        existente["hora_actualizacion"] = hora
-        existente["responsable"] = req.responsable
-        item = existente
-    else:
-        item = {
-            "id": f"salvo_{datetime.now().strftime('%H%M%S')}_{len(_PERSONAS_REGISTRO) + 1}",
-            "nombre": nombre,
-            "cantidad": cant,
-            "silla_ruedas": False,
-            "estado": "A_SALVO",
-            "punto_seguro_id": pid,
-            "punto_seguro_nombre": ps["nombre"],
-            "sector": ps["nombre"],
-            "lat": ps["lat"],
-            "lon": ps["lon"],
-            "hora_actualizacion": hora,
-            "responsable": req.responsable,
-        }
-        _PERSONAS_REGISTRO.insert(0, item)
+        existente = next((p for p in _PERSONAS_REGISTRO if _norm(p["nombre"]) == _norm(nombre)), None)
+        if existente:
+            existente["estado"] = "A_SALVO"
+            existente["cantidad"] = cant
+            existente["punto_seguro_id"] = pid
+            existente["punto_seguro_nombre"] = ps["nombre"]
+            existente["hora_actualizacion"] = hora
+            existente["responsable"] = req.responsable
+            item = existente
+        else:
+            item = {
+                "id": f"salvo_{datetime.now().strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}",
+                "nombre": nombre,
+                "cantidad": cant,
+                "silla_ruedas": False,
+                "estado": "A_SALVO",
+                "punto_seguro_id": pid,
+                "punto_seguro_nombre": ps["nombre"],
+                "sector": ps["nombre"],
+                "lat": ps["lat"],
+                "lon": ps["lon"],
+                "hora_actualizacion": hora,
+                "responsable": req.responsable,
+            }
+            _PERSONAS_REGISTRO.insert(0, item)
 
-    _REGISTRO_LINEAS.append(
-        f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] Nombre: {nombre} ({cant}) | Estado: A_SALVO | Destino: {pid} {ps['nombre']} | Hora: {hora} | Responsable: {req.responsable}"
-    )
-    _bump_live_state(f"✅ {nombre} reportado A SALVO en {ps['nombre']}", client_id=req.client_id)
-    return {"ok": True, "persona": _vista_publica_persona(item), "cupos_locales": _cupos_locales_resumen()}
+        _REGISTRO_LINEAS.append(
+            f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] Nombre: {nombre} ({cant}) | Estado: A_SALVO | Destino: {pid} {ps['nombre']} | Hora: {hora} | Responsable: {req.responsable}"
+        )
+        _bump_live_state(f"✅ {nombre} reportado A SALVO en {ps['nombre']}", client_id=req.client_id)
+        return {"ok": True, "sobrecupo": sobrecupo, "persona": _vista_publica_persona(item), "cupos_locales": _cupos_locales_resumen()}
 
 
 @app.post("/api/sos/{sos_id}/estado")
 def api_actualizar_sos(sos_id: str, req: SosEstadoReq):
-    _sync_from_redis_if_newer()
-    item = next((p for p in _PERSONAS_REGISTRO if p["id"] == sos_id), None)
-    if not item:
-        raise HTTPException(status_code=404, detail="Alerta SOS no encontrada.")
-    nuevo_estado = req.estado.upper()
-    if nuevo_estado not in ("SOS_PENDIENTE", "EN_CAMINO", "A_SALVO"):
-        raise HTTPException(status_code=400, detail="Estado no válido.")
+    with _STATE_LOCK:
+        _sync_from_redis_if_newer()
+        item = next((p for p in _PERSONAS_REGISTRO if p["id"] == sos_id), None)
+        if not item:
+            raise HTTPException(status_code=404, detail="Alerta SOS no encontrada.")
+        nuevo_estado = req.estado.upper()
+        if nuevo_estado not in ("SOS_PENDIENTE", "EN_CAMINO", "A_SALVO"):
+            raise HTTPException(status_code=400, detail="Estado no válido.")
 
-    pid = req.punto_seguro_id if req.punto_seguro_id in _CUPOS_ESTADO else "PS-11"
-    ps = _CUPOS_ESTADO[pid]
-    prev_estado = item["estado"]
-    item["estado"] = nuevo_estado
-    item["punto_seguro_id"] = pid
-    item["punto_seguro_nombre"] = ps["nombre"]
-    item["hora_actualizacion"] = datetime.now().strftime("%H:%M")
-    item["responsable"] = req.brigadista
+        pid = req.punto_seguro_id if req.punto_seguro_id in _CUPOS_ESTADO else "PS-11"
+        ps = _CUPOS_ESTADO[pid]
+        prev_estado = item["estado"]
+        item["estado"] = nuevo_estado
+        item["punto_seguro_id"] = pid
+        item["punto_seguro_nombre"] = ps["nombre"]
+        item["hora_actualizacion"] = datetime.now().strftime("%H:%M")
+        item["responsable"] = req.brigadista
 
-    if nuevo_estado == "A_SALVO" and prev_estado != "A_SALVO":
-        cant = int(item.get("cantidad", 1))
-        if ps["cupo_disponible"] >= cant:
-            ps["cupo_disponible"] -= cant
-            ps["ocupados"] += cant
-        _REGISTRO_LINEAS.append(
-            f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] Nombre: {item['nombre']} ({cant}) | Silla: {item.get('silla_ruedas')} | Destino: {pid} {ps['nombre']} | Hora: {item['hora_actualizacion']} | Brigadista: {req.brigadista}"
-        )
+        sobrecupo = False
+        if nuevo_estado == "A_SALVO" and prev_estado != "A_SALVO":
+            cant = max(1, int(item.get("cantidad", 1)))
+            prev_disp = int(ps["cupo_disponible"])
+            deduct = min(cant, prev_disp)
+            ps["cupo_disponible"] = prev_disp - deduct
+            ps["ocupados"] = int(ps["ocupados"]) + deduct
+            sobrecupo = cant > prev_disp
+            _REGISTRO_LINEAS.append(
+                f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] Nombre: {item['nombre']} ({cant}) | Silla: {item.get('silla_ruedas')} | Destino: {pid} {ps['nombre']} | Hora: {item['hora_actualizacion']} | Brigadista: {req.brigadista}"
+            )
 
-    etiqueta = "🚑 EN CAMINO" if nuevo_estado == "EN_CAMINO" else "✅ A SALVO"
-    _bump_live_state(f"{etiqueta}: {item['nombre']} ({ps['nombre']})", client_id=req.client_id)
-    return {
-        "ok": True,
-        "persona": _vista_publica_persona(item),
-        "sos_lista": _sos_activos_ordenados(),
-        "cupos_locales": _cupos_locales_resumen(),
-    }
+        etiqueta = "🚑 EN CAMINO" if nuevo_estado == "EN_CAMINO" else "✅ A SALVO"
+        _bump_live_state(f"{etiqueta}: {item['nombre']} ({ps['nombre']})", client_id=req.client_id)
+        return {
+            "ok": True,
+            "sobrecupo": sobrecupo,
+            "persona": _vista_publica_persona(item),
+            "sos_lista": _sos_activos_ordenados(),
+            "cupos_locales": _cupos_locales_resumen(),
+        }
 
 
 @app.get("/api/buscar-familiar")
@@ -918,7 +1127,11 @@ def api_buscar_familiar(q: str = ""):
 
 @app.get("/api/evaluacion")
 def api_evaluacion():
-    return {"disponible": True, **BUNDLE["evaluacion"]}
+    return {
+        "disponible": True,
+        "nota_entorno": "Métricas auditadas del pipeline local completo (Chroma + BGE-M3). En entorno Vercel serverless se usa búsqueda léxica por tokens TF sobre los mismos fragmentos.",
+        **BUNDLE["evaluacion"],
+    }
 
 
 @app.get("/api/mapa-datos")
