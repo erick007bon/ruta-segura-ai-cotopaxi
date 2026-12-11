@@ -41,9 +41,9 @@ flowchart TD
 | ✍️ **Acción** | `registrar_evacuado`, `consultar_cupos`, `generar_reporte_brigada` | Validación estricta de los 6 campos obligatorios (Sec. 8), descuento atómico de cupos en vivo (`cupos_vivos.json`), bloqueo cuando un destino se llena y reporte cada 15 min (Sec. 10). |
 
 ### Modos Operativos de la Interfaz Web (`web/` y `vercel_app/`)
-- **🆘 Soy Ciudadano:** Pantalla simplificada para celular con **GPS en vivo** (`navigator.geolocation.watchPosition`), salida segura sin tecnicismos, botón de **alerta SOS** con pin rojo en el mapa del brigadista y autoreporte **"Estoy a salvo"**.
-- **🔍 Buscar Familiar:** Directorio en tiempo real de evacuados (`A SALVO`, `EN CAMINO`, `SOS ACTIVO`) con protección de privacidad (sin exponer teléfonos ni direcciones exactas).
-- **🚑 Soy Brigadista / COE:** Mapa táctico a pantalla completa con capas **Esri sin API key** (`Oscuro`, `Calle`, `Satélite`), 4 escenarios visuales del Cotopaxi según nivel de alerta, vehículo animado con ETA en vivo, simulador ilustrativo de ventana de 60 min y bandeja SOS en tiempo real.
+- **🆘 Soy Ciudadano:** Pantalla simplificada e instalable como **PWA offline** con **GPS en vivo** (`navigator.geolocation.watchPosition`), ruteo **Dijkstra real** desde cualquier calle del Valle de los Chillos (`fast_router.py` sobre grafo OSM comprimido de `448.8 KB`), diagnóstico exacto de riesgo por distancia al lahar (`EN_LAHAR`, `PRECAUCION <= 500 m`, `FUERA_DE_LAHAR`), indicaciones giro a giro con nombres reales de calles, **brújula offline**, soporte para silla de ruedas (`2 km/h`), botón de **alerta SOS** (con respaldo en 1 toque por WhatsApp, SMS y ECU 911), checklist offline de mochila de emergencia y autoreporte **"Estoy a salvo"**.
+- **🔍 Buscar Familiar:** Directorio en tiempo real de evacuados (`SOS_PENDIENTE`, `EN_CAMINO`, `A_SALVO`) con filtros por estado, insignia de triaje, **exportación a CSV** segura y protección de privacidad (sin exponer teléfonos ni direcciones exactas).
+- **🚑 Soy Brigadista / COE:** Mapa táctico a pantalla completa con capas **Esri sin API key** (`Oscuro`, `Calle`, `Satélite`), 4 escenarios visuales del Cotopaxi según nivel de alerta, **bloqueos viales dinámicos (`🚧 Bloquear vía`)** con recálculo inmediato de desvíos evitando zonas y aristas bloqueadas, vehículo animado sobre polilínea con proyección exacta de paradas y ETA en vivo, simulador ilustrativo de ventana de 60 min y bandeja SOS ordenada por **triaje automático (`P1 CRÍTICO` / `P2 URGENTE` / `P3 ESTÁNDAR`)**.
 
 ---
 
@@ -70,6 +70,8 @@ pytest -v tests/
 # 5. Ejecutar experimentos de Clases 1–5 y evaluación LLM-as-Judge
 python -m src.evaluation
 ```
+
+> **Nota para evaluación rápida:** El servidor local (`python server.py`) arranca y permite operar el mapa interactivo, ruteo Dijkstra real, bloqueos viales, Modo Ciudadano, triaje SOS, Buscador Familiar y pestaña Auditoría incluso **sin `GOOGLE_API_KEY`** (la clave solo se requiere para el Chat IA libre y Visión OCR). También puedes probar todo de forma inmediata en [https://ruta-segura-ai-cotopaxi-s83t.vercel.app](https://ruta-segura-ai-cotopaxi-s83t.vercel.app).
 
 *(Opcional para trazas en Arize Phoenix: activar `ENABLE_PHOENIX=true` en `.env` y levantar `phoenix serve` en otra terminal).*
 
@@ -105,6 +107,6 @@ python -m src.evaluation
 
 ## 6. Limitaciones Conocidas
 
-1. **Cobertura geográfica local:** Los grafos incluidos cubren un radio de `7 km` alrededor de `(-0.29, -78.46)`, abarcando `PS-11 Parque La Moya` (`17,000`), `PS-28 Parque la Armenia` (`50,000`) y `PS-12 Puengasí` (`65,500`) con `snap <= 500 m`. Puntos seguros del norte/centro de Quito quedan fuera de este grafo local.
+1. **Cobertura geográfica local:** Los grafos incluidos cubren un radio de `7 km` alrededor de `(-0.29, -78.46)`, abarcando `PS-11 Parque La Moya` (`17,000`), `PS-12 Planta de Tratamiento Puengasí` (`65,500`), `PS-27 Parque Metropolitano Sur` (`50,000`) y `PS-28 Parque la Armenia` (`50,000`) con enganche a calle real de `snap <= 1,000 m`. Ubicaciones fuera de este perímetro (ej. norte de Quito o Guayaquil) se reportan explícitamente como fuera de cobertura sin inventar rutas.
 2. **Datos académicos:** Las reglas, tiempos, velocidades y lista manuscrita corresponden a un ejercicio simulado.
 3. **Dependencia de cuota API:** Las llamadas conversacionales y de visión dependen de la disponibilidad y límites RPM/RPD de Google AI Studio.
