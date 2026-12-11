@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 from typing import Any, Optional
 
-MAX_SNAP_METROS = 500.0
+MAX_SNAP_METROS = 1000.0
 VEL_PIE_NORMAL_KMH = 4.0
 VEL_PIE_SILLA_KMH = 2.0
 LIMITE_PIE_MIN = 30.0
