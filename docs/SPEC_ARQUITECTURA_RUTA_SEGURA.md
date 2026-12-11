@@ -48,8 +48,9 @@ Todos los insumos fueron inspeccionados y probados empíricamente sobre `Equipo_
   1. `PS-11` **Parque La Moya** (`-0.300532, -78.472477`, cap `17,000`) → **1.82 km** (`en_cotopaxi=False`)
   2. `PS-28` **Parque la Armenia** (`-0.270168, -78.470290`, cap `50,000`) → **2.48 km** (`en_cotopaxi=False`) — *Base oficial de brigadas*
   3. `PS-12` **Planta de Tratamiento Puengasi** (`-0.238320, -78.495285`, cap `65,500`) → **6.96 km** (`en_cotopaxi=False`)
-  * Los demás 27 puntos (`PS-27` a 7.62 km en adelante) quedan fuera del radio de 7 km del grafo local (`132,500` cupos disponibles en los 3 puntos locales).
-  * **Regla de snap seguro:** Tanto los puntos seguros como orígenes/paradas validan distancia de snap `<= 500 m` contra el grafo. Puntos seguros a `> 500 m` de cualquier nodo se excluyen del ruteo sobre este grafo local para no proyectarlos falsamente al borde del mapa.
+  4. `PS-27` **Parque Metropolitano Sur** (`-0.329165, -78.516246`, cap `50,000`) → **7.62 km** (`en_cotopaxi=False`)
+  * Los demás 26 puntos quedan fuera del radio del grafo local (`182,500` cupos disponibles en los 4 puntos locales).
+  * **Regla de snap seguro (`MAX_SNAP_METROS = 1000.0`):** Tanto los puntos seguros como orígenes/paradas validan distancia de snap `<= 1,000 m` contra el grafo. Puntos seguros a `> 1,000 m` de cualquier nodo se excluyen del ruteo sobre este grafo local para no proyectarlos falsamente al borde del mapa.
 
 ### 2.3 Imagen de Prueba (`imagenes/lista_brigada_conocoto.png`)
 Transcripción verificada:
@@ -92,9 +93,9 @@ El sistema sigue el patrón de la Práctica 6 (`create_agent` en LangChain 1.x +
 | **Embeddings** | `GoogleGenerativeAIEmbeddings(model="gemini-embedding-2-preview")` |
 | **Base Vectorial** | `langchain_chroma.Chroma` con `collection_metadata={"hnsw:space": "cosine"}` (exactamente 2 colecciones persistidas en `outputs/chroma_db/`) |
 | **Agente / Memoria** | `langchain.agents.create_agent` + `langgraph.checkpoint.memory.InMemorySaver` |
-| **Motor GIS & Grafos** | `osmnx`, `networkx`, `geopandas`, `shapely` (`STRtree`, proyección `EPSG:32717`), `folium` (`st.components.v1.html`) |
+| **Motor GIS & Grafos** | `osmnx`, `networkx`, `geopandas`, `shapely` (`STRtree`, proyección `EPSG:32717`), `folium` |
 | **Observabilidad & Eval** | `arize-phoenix` (activado vía `ENABLE_PHOENIX=true`) + evaluador `LLM-as-Judge` |
-| **UI de Demostración** | `streamlit` (`app.py` con `@st.cache_resource` para grafos) + `notebooks/experimentos_y_eval.ipynb` (Clases 1–5 y Práctica 7) |
+| **UI & Despliegue** | **FastAPI (`server.py`)** + PWA Mobile-First (`vercel_app/web/`) + Edición Serverless **Vercel (`vercel_app/api/`)** + `notebooks/experimentos_y_eval.ipynb` (Clases 1–5 y Práctica 7) |
 
 ### 3.2 Especificación Detallada de los 5 Agentes y sus `@tool`
 
@@ -116,18 +117,18 @@ El sistema sigue el patrón de la Práctica 6 (`create_agent` en LangChain 1.x +
   3. Caso contrario, ejecuta `similarity_search_with_relevance_scores(..., k=4)`. Si `score_1 - score_2 < 0.05` (umbral configurable), retorna `estado: "AMBIGUO"` listando las opciones con dirección y cupos vivos para que el Orquestador pregunte al usuario.
 
 #### Agente 3 — 🗺️ Rutas (`ruta_evacuacion` y `ruta_brigada`)
-* **Preprocesamiento Espacial (`gis_engine.py`, cacheado en memoria con `@st.cache_resource` / singleton):**
+* **Preprocesamiento Espacial (`gis_engine.py`, cacheado en memoria como singleton):**
   1. Cargar `zonas_amenaza_volcanica.geojson`, filtrar **`nam == "Cotopaxi"`**, y proyectar una copia a **UTM Zona 17S (`EPSG:32717`)** para medir distancias reales en metros al borde/polígono.
   2. Cargar `grafo_chillos_walk.graphml` y `grafo_chillos_drive.graphml` (grafos `MultiDiGraph` dirigidos; al calcular pesos de arista entre `(u, v)`, tomar la arista de menor `length`).
   3. Usar `shapely.STRtree` para construir `G_walk_seguro` y `G_drive_seguro` eliminando nodos dentro de `cotopaxi_poly` y aristas que intersectan el polígono.
-  4. Calcular la **componente fuertemente conexa principal (SCC)** de `G_drive_seguro` y de `G_walk_seguro` que contiene los puntos seguros accesibles (`PS-11`, `PS-28`, `PS-12`).
-  5. **Snap seguro de cualquier coordenada:** Validar rango de Quito/Chillos (`-0.45 <= lat <= -0.05`, `-78.65 <= lon <= -78.35`) para rechazar inversión `lat`/`lon`. Hacer snap inicial en `G_completo` verificando `snap_dist <= 500 m`. Si el punto cae en un islote desconectado o dentro de `cotopaxi_poly`, buscar primero la ruta más corta en `G_completo` hacia el nodo seguro más cercano perteneciente a la **SCC principal de `G_seguro`** (sin saltar ríos por distancia euclidiana).
+  4. Calcular la **componente fuertemente conexa principal (SCC)** de `G_drive_seguro` y de `G_walk_seguro` que contiene los puntos seguros accesibles (`PS-11`, `PS-28`, `PS-12`, `PS-27`).
+  5. **Snap seguro de cualquier coordenada:** Validar rango de Quito/Chillos (`-0.45 <= lat <= -0.05`, `-78.65 <= lon <= -78.35`) para rechazar inversión `lat`/`lon`. Hacer snap inicial en `G_completo` verificando `snap_dist <= 1,000 m`. Si el punto cae en un islote desconectado o dentro de `cotopaxi_poly`, buscar primero la ruta más corta en `G_completo` hacia el nodo seguro más cercano perteneciente a la **SCC principal de `G_seguro`** (sin saltar ríos por distancia euclidiana).
 
 * **Tool 3A — `ruta_evacuacion(origen_nombre: str, lat: float | None = None, lon: float | None = None, a_pie: bool = True, movilidad_reducida: bool = False, silla_ruedas: bool = False) -> str`:**
   * Si `lat`/`lon` son `None`, resuelve internamente `origen_nombre` mediante el resolutor de `rag_lugares.py` (evita errores de transcripción del LLM).
   * Si `a_pie=False`, advierte la restricción de la Sección 6 del Protocolo (solo brigadas/vehículos autorizados) y opcionalmente muestra referencia vehicular sobre `G_drive_seguro`.
   * Si `en_zona_amenaza=True`: antepone instrucción obligatoria de salida inmediata de la zona de lahar hacia el nodo de la SCC principal más cercano antes de continuar al punto seguro.
-  * Ejecuta Dijkstra multi-destino sobre `G_walk_seguro` (o `G_drive_seguro`) hacia los puntos seguros con `cupo_disponible > 0` y `snap <= 500 m`. Si no hay ruta (`NetworkXNoPath`) o no hay cupos, informa explícitamente sin inventar destinos.
+  * Ejecuta Dijkstra multi-destino sobre `G_walk_seguro` (o `G_drive_seguro`) hacia los puntos seguros con `cupo_disponible > 0` y `snap <= 1,000 m`. Si no hay ruta (`NetworkXNoPath`) o no hay cupos, informa explícitamente sin inventar destinos.
   * Calcula tiempo con `4.0 km/h` (general) o `2.0 km/h` (`movilidad_reducida=True` o `silla_ruedas=True`), verifica límite de **30 min**, y si `silla_ruedas=True` y `distancia_km > 1.0`, indica que según **Sección 6** debe evacuar en **vehículo de brigada**.
   * **Comparación obligatoria y Mapa Folium:** Calcula la ruta más cercana sobre `G_completo` (sin evitar lahar) y genera `outputs/mapas/evacuacion_<timestamp>.html` con: banner académico, polígono Cotopaxi rojo (`#dc2626`), ruta `G_completo` (naranja punteado), ruta `G_seguro` (azul sólido) y marcadores numerados.
 
@@ -163,7 +164,7 @@ El sistema sigue el patrón de la Práctica 6 (`create_agent` en LangChain 1.x +
   2. Verifica existencia de `destino` y que `cupo_disponible >= cantidad` → si está lleno (`< cantidad`), bloquea el registro y sugiere el siguiente punto seguro con cupo más cercano.
   3. Al aprobar, escribe en `registro_evacuados.txt` y descuenta `cantidad` en `cupos_vivos.json`.
 * **Reporte cada 15 min (Sec. 10):** `generar_reporte_brigada(personas_pendientes: list[str] = [])` produce resumen oficial de personas registradas, pendientes y cupos disponibles.
-* **Control de simulación (fuera de las `@tool` del agente):** `simular_llenado_punto(punto_id, cupo_restante=0)` y `reiniciar_simulacion()` existen únicamente como funciones Python para `pytest` (`T9`) y botones en el sidebar de Streamlit (nunca expuestas al LLM para evitar abuso o *prompt injection*).
+* **Control de simulación (fuera de las `@tool` del agente):** `simular_llenado_punto(punto_id, cupo_restante=0)` y `reiniciar_simulacion()` existen únicamente como funciones Python para `pytest` (`T9`) y botones en la interfaz web (nunca expuestas al LLM para evitar abuso o *prompt injection*).
 
 #### ⭐ Orquestador (`create_agent` + `InMemorySaver`)
 * **Memoria:** `thread_id` por sesión para conversación multi-turno.
@@ -206,34 +207,53 @@ Todos los experimentos se ejecutan y guardan resultados reproducibles en `notebo
 ## 6. Estructura Propuesta del Repositorio GitHub
 
 ```text
-ruta-segura-automataug/
+ruta-segura-ai-cotopaxi/
 ├── .env.example                          # Plantilla sin credenciales
 ├── .gitignore                            # Excluye .env, __pycache__, chroma_db, outputs pesados
 ├── README.md                             # Documentación oficial de entrega (Rúbrica)
-├── requirements.txt                      # Dependencias verificadas
-├── app.py                                # Interfaz única Streamlit (Chat, Imagen, Mapa HTML, Cupos, Simulación)
-├── Equipo_5_Ruta_Segura/                 # Materiales originales INMUTABLES del curso
+├── requirements.txt                      # Dependencias verificadas del backend local
+├── server.py                             # Servidor FastAPI local (orquestador completo + PWA)
+├── docs/                                 # Lineamientos oficiales y especificación técnica
+│   ├── 00_Lineamientos_Generales.md
+│   └── SPEC_ARQUITECTURA_RUTA_SEGURA.md
+├── Equipo_Ruta_Segura/Equipo_5_Ruta_Segura/  # Materiales originales INMUTABLES del curso
+│   ├── Enunciado_Ruta_Segura.md
 │   ├── base_conocimiento/
 │   ├── datos_mapa/
 │   └── imagenes/
 ├── src/
 │   ├── __init__.py
-│   ├── config.py                         # Rutas, constantes de protocolo, umbrales, modelo LLM con retries
-│   ├── gis_engine.py                     # Filtro Cotopaxi, STRtree, SCC principal, proyección EPSG:32717, velocidades
+│   ├── config.py                         # Rutas, constantes de protocolo, umbrales, modelo LLM
+│   ├── cupos_store.py                    # Persistencia atómica con Lock de cupos_vivos.json
+│   ├── gis_engine.py                     # Filtro Cotopaxi, STRtree, SCC principal, EPSG:32717
+│   ├── llm_utils.py                      # Instancias LLM/Embeddings Gemini y extracción de texto
 │   ├── rag_normativa.py                  # Chroma #1 (20 secciones) + @tool consultar_normativa
-│   ├── rag_lugares.py                    # Chroma #2 (30 fichas) + catálogo/calles Chillos + desambiguación
+│   ├── rag_lugares.py                    # Chroma #2 (30 fichas) + catálogo Chillos + desambiguación
 │   ├── routing_tools.py                  # @tool ruta_evacuacion, @tool ruta_brigada, Folium comparativo
 │   ├── vision_agent.py                   # @tool analizar_lista_brigada (Few-Shot JSON + sanitización OCR)
 │   ├── action_tools.py                   # @tool registrar_evacuado, consultar_cupos, generar_reporte_brigada
 │   ├── orchestrator.py                   # create_agent + InMemorySaver + System Prompt Hardened
 │   └── evaluation.py                     # Experimentos Clase 1-5, Phoenix flag y LLM-as-Judge
+├── vercel_app/                           # Edición ligera serverless (Root Directory en Vercel)
+│   ├── vercel.json
+│   ├── requirements.txt
+│   ├── api/
+│   │   ├── index.py                      # Backend serverless FastAPI + Gemini + Redis sync
+│   │   ├── fast_router.py                # Dijkstra real en Python puro sobre grafo comprimido
+│   │   └── data/                         # chillos_graph.json.gz, vercel_bundle.json, imagen oficial
+│   └── web/                              # Única fuente de verdad UI Mobile-First PWA (HTML/CSS/JS/SW)
 ├── notebooks/
-│   └── experimentos_y_eval.ipynb         # Evidencia reproducible de Clases 1–5 y Práctica 7
+│   ├── experimentos_y_eval.ipynb         # Evidencia reproducible de Clases 1–5 y Práctica 7
+│   └── Ruta_Segura_AutomataUG_Cuaderno.pdf
 ├── tests/
-│   ├── test_gis_and_routing.py           # Pruebas determinísticas GIS, SCC, Dijkstra, multi-viaje y cupos
-│   ├── test_rag_and_controls.py          # Pruebas chunks, relevancia coseno, desambiguación y acción
-│   └── test_end_to_end_agent.py          # Pruebas T1–T9 (escenarios completos + hardening)
+│   ├── test_gis_engine.py
+│   ├── test_routing_tools.py
+│   ├── test_fase3_agents.py
+│   ├── test_end_to_end_agent.py
+│   └── test_api_fixes.py
 └── outputs/
+    ├── resultados_experimentos.json
+    ├── RESUMEN_EXPERIMENTOS.md
     ├── mapas/                            # Mapas HTML Folium generados
     ├── registro_evacuados.txt            # Registro oficial validado
     └── cupos_vivos.json                  # Estado en vivo de cupos de los 30 puntos seguros

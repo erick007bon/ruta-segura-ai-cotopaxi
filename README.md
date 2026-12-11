@@ -14,7 +14,7 @@
   * Wilson David Tabango Valladares
   * Guadalupe Bailón Vera
   * Bolívar Daniel Romero
-* **Stack Principal:** LangChain 1.x (`create_agent` + `InMemorySaver`), `gemini-3.1-flash-lite` (`temperature=0`), `gemini-embedding-2-preview` (`3072` dim), ChromaDB (`cosine`), `osmnx`, `networkx`, `geopandas`, `shapely`, `folium`, `streamlit`, `arize-phoenix`.
+* **Stack Principal:** LangChain 1.x (`create_agent` + `InMemorySaver`), `gemini-3.1-flash-lite` (`temperature=0`), `gemini-embedding-2-preview` (`3072` dim), ChromaDB (`cosine`), `osmnx`, `networkx`, `geopandas`, `shapely`, `folium`, `fastapi`, `arize-phoenix`.
 
 ---
 
@@ -22,7 +22,7 @@
 
 ```mermaid
 flowchart TD
-    U["Usuario / Brigadista (Streamlit o Chat)"] --> O["⭐ Orquestador (create_agent + InMemorySaver + Hardening)"]
+    U["Usuario / Brigadista (Web PWA Mobile-First o Chat)"] --> O["⭐ Orquestador (create_agent + InMemorySaver + Hardening)"]
     O --> N["🧠 Normativa (consultar_normativa · Chroma #1)"]
     O --> L["📍 Lugares (buscar_lugar_seguro · Chroma #2 + ubicar_referencia_chillos)"]
     O --> R["🗺️ Rutas (ruta_evacuacion + ruta_brigada · OSMnx + NetworkX + Folium)"]
@@ -40,8 +40,9 @@ flowchart TD
 | 🖼️ **Multimodal** | `analizar_lista_brigada` | Lectura de `lista_brigada_conocoto.png` con Few-Shot JSON + Pydantic + sanitización anti-inyección, detectando el teléfono faltante de Teresa Ayala. |
 | ✍️ **Acción** | `registrar_evacuado`, `consultar_cupos`, `generar_reporte_brigada` | Validación estricta de los 6 campos obligatorios (Sec. 8), descuento atómico de cupos en vivo (`cupos_vivos.json`), bloqueo cuando un destino se llena y reporte cada 15 min (Sec. 10). |
 
-### Modos Operativos de la Interfaz Web (`web/` y `vercel_app/`)
-- **🆘 Soy Ciudadano:** Pantalla simplificada e instalable como **PWA offline** con **GPS en vivo** (`navigator.geolocation.watchPosition`), ruteo **Dijkstra real** desde cualquier calle del Valle de los Chillos (`fast_router.py` sobre grafo OSM comprimido de `448.8 KB`), diagnóstico exacto de riesgo por distancia al lahar (`EN_LAHAR`, `PRECAUCION <= 500 m`, `FUERA_DE_LAHAR`), indicaciones giro a giro con nombres reales de calles, **brújula offline**, soporte para silla de ruedas (`2 km/h`), botón de **alerta SOS** (con respaldo en 1 toque por WhatsApp, SMS y ECU 911), checklist offline de mochila de emergencia y autoreporte **"Estoy a salvo"**.
+### Modos Operativos de la Interfaz Web (`vercel_app/web/`, servida en local y Vercel)
+- **📱 Diseño Mobile-First & PWA Offline:** Navegación inferior táctil en celulares, mapa Leaflet 100% interactivo con cajones deslizables (*bottom sheets*) sin solapamiento, y soporte para modo escritorio/tablet.
+- **🆘 Soy Ciudadano:** Pantalla simplificada e instalable como **PWA offline** con **GPS en vivo** (`navigator.geolocation.watchPosition`), ruteo **Dijkstra real** desde cualquier calle del Valle de los Chillos (`fast_router.py` sobre grafo OSM comprimido de `448.8 KB`), diagnóstico exacto de riesgo por distancia al lahar (`EN_LAHAR`, `PRECAUCION <= 500 m`, `FUERA_DE_LAHAR`), indicaciones giro a giro con nombres reales de calles, **brújula offline**, soporte para silla de ruedas (`2 km/h`), botón de **alerta SOS** (con respaldo en 1 toque por WhatsApp, SMS y ECU 911), checklist offline de mochila de emergencia (Sec. 7) y autoreporte **"Estoy a salvo"**.
 - **🔍 Buscar Familiar:** Directorio en tiempo real de evacuados (`SOS_PENDIENTE`, `EN_CAMINO`, `A_SALVO`) con filtros por estado, insignia de triaje, **exportación a CSV** segura y protección de privacidad (sin exponer teléfonos ni direcciones exactas).
 - **🚑 Soy Brigadista / COE:** Mapa táctico a pantalla completa con capas **Esri sin API key** (`Oscuro`, `Calle`, `Satélite`), 4 escenarios visuales del Cotopaxi según nivel de alerta, **bloqueos viales dinámicos (`🚧 Bloquear vía`)** con recálculo inmediato de desvíos evitando zonas y aristas bloqueadas, vehículo animado sobre polilínea con proyección exacta de paradas y ETA en vivo, simulador ilustrativo de ventana de 60 min y bandeja SOS ordenada por **triaje automático (`P1 CRÍTICO` / `P2 URGENTE` / `P3 ESTÁNDAR`)**.
 
@@ -57,18 +58,30 @@ pip install -r requirements.txt
 copy .env.example .env
 # Editar .env y colocar tu GOOGLE_API_KEY de Google AI Studio
 
-# 3. Ejecutar la interfaz web COE principal (FastAPI + Web Custom Dark COE)
+# 3. Ejecutar la interfaz web COE principal (FastAPI + Web PWA Mobile-First)
 python server.py
 # Abrir en el navegador: http://localhost:8000
-
-# (Alternativa opcional en Streamlit modo oscuro):
-# streamlit run app.py
 
 # 4. Ejecutar suite completa de pruebas TDD y E2E
 pytest -v tests/
 
 # 5. Ejecutar experimentos de Clases 1–5 y evaluación LLM-as-Judge
 python -m src.evaluation
+```
+
+---
+
+## 3.1 Estructura del Repositorio
+
+```text
+├── server.py                      # Backend local completo (LangChain + Chroma + OSMnx + Folium)
+├── src/                           # Agentes, motor GIS, herramientas determinísticas y evaluación
+├── vercel_app/                    # Edición serverless (Root Directory en Vercel) + única UI PWA (web/)
+├── notebooks/                     # Cuaderno Jupyter y PDF de experimentos (Clases 1–7)
+├── tests/                         # Pruebas TDD de GIS, rutas, agentes, hardening y API
+├── docs/                          # Lineamientos oficiales y especificación técnica de arquitectura
+├── outputs/                       # Resultados auditados de experimentos, mapas Folium y cupos
+└── Equipo_Ruta_Segura/            # Insumos oficiales inmutables del curso (Geoportal + grafos OSM)
 ```
 
 > **Nota para evaluación rápida:** El servidor local (`python server.py`) arranca y permite operar el mapa interactivo, ruteo Dijkstra real, bloqueos viales, Modo Ciudadano, triaje SOS, Buscador Familiar y pestaña Auditoría incluso **sin `GOOGLE_API_KEY`** (la clave solo se requiere para el Chat IA libre y Visión OCR). También puedes probar todo de forma inmediata en [https://ruta-segura-ai-cotopaxi-s83t.vercel.app](https://ruta-segura-ai-cotopaxi-s83t.vercel.app).
