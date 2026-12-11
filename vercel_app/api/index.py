@@ -369,7 +369,7 @@ def _resolver_coord_desde_texto(origen_nombre: str) -> Optional[tuple[float, flo
     return None
 
 
-def _tool_ruta_evacuacion(origen_nombre: str, silla_ruedas: bool = False) -> tuple[str, str, Optional[dict]]:
+def _tool_ruta_evacuacion(origen_nombre: str, silla_ruedas: bool = False) -> tuple[str, Optional[str], Optional[dict]]:
     coord = _resolver_coord_desde_texto(origen_nombre)
     if coord is not None:
         din = FAST_ROUTER.calcular_ruta_dinamica(
@@ -396,6 +396,13 @@ def _tool_ruta_evacuacion(origen_nombre: str, silla_ruedas: bool = False) -> tup
             comp = din["comparativa_grafo_completo"]
             lineas.append(f"Comparativa grafo completo: {comp['distancia_km']} km (cruza lahar sin filtro: {'SÍ' if comp['cruza_zona_lahar'] else 'No'}).")
             return "\n".join(lineas), None, din
+        if din.get("en_cobertura") and din.get("bloqueada_sin_alternativa"):
+            return (
+                f"{AVISO_ACADEMICO}\n"
+                f"⚠️ {din.get('error', 'No existe ruta segura disponible con los bloqueos o cupos actuales. Contacte al ECU 911.')}",
+                None,
+                din,
+            )
         if not din.get("en_cobertura"):
             return (
                 f"{AVISO_ACADEMICO}\n"
@@ -489,8 +496,26 @@ def _tool_registrar_evacuado(
             + ". Solicítalos al usuario antes de registrar."
         )
 
+    if cantidad < 1:
+        return "REGISTRO RECHAZADO: La cantidad de personas debe ser al menos 1."
+
     d_norm = _norm(destino)
-    ps = next((v for k, v in _CUPOS_ESTADO.items() if _norm(k) == d_norm or d_norm in _norm(v["nombre"])), None)
+    ps = next(
+        (v for k, v in _CUPOS_ESTADO.items() if _norm(k) == d_norm or _norm(v["nombre"]) == d_norm),
+        None,
+    )
+    if ps is None:
+        id_match = re.search(r"\bps-\d+\b", d_norm)
+        if id_match:
+            ps = next(
+                (v for k, v in _CUPOS_ESTADO.items() if _norm(k) == id_match.group(0)),
+                None,
+            )
+    if ps is None:
+        ps = next(
+            (v for v in _CUPOS_ESTADO.values() if d_norm in _norm(v["nombre"]) or _norm(v["nombre"]) in d_norm),
+            None,
+        )
     if ps is None:
         return f"Destino '{destino}' no encontrado en el catálogo oficial."
     if ps["cupo_disponible"] < cantidad:
@@ -1129,7 +1154,7 @@ def api_buscar_familiar(q: str = ""):
 def api_evaluacion():
     return {
         "disponible": True,
-        "nota_entorno": "Métricas auditadas del pipeline local completo (Chroma + BGE-M3). En entorno Vercel serverless se usa búsqueda léxica por tokens TF sobre los mismos fragmentos.",
+        "nota_entorno": "Métricas auditadas del pipeline local completo (Chroma + gemini-embedding-2-preview). En entorno Vercel serverless se usa búsqueda léxica por tokens TF sobre los mismos fragmentos.",
         **BUNDLE["evaluacion"],
     }
 

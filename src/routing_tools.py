@@ -4,6 +4,7 @@ from __future__ import annotations
 import difflib
 import html as html_lib
 import itertools
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -27,6 +28,24 @@ from src.config import (
 )
 from src.cupos_store import cargar_cupos
 from src.gis_engine import cargar_fichas_puntos_seguros, get_gis_engine, normalizar_texto
+
+_MAP_PAYLOAD_LOCK = threading.Lock()
+_MAP_PAYLOAD_CACHE: dict[str, dict] = {}
+
+
+def _guardar_map_payload(filename: str, payload: dict) -> None:
+    with _MAP_PAYLOAD_LOCK:
+        if filename in _MAP_PAYLOAD_CACHE:
+            del _MAP_PAYLOAD_CACHE[filename]
+        _MAP_PAYLOAD_CACHE[filename] = payload
+        while len(_MAP_PAYLOAD_CACHE) > 50:
+            oldest_key = next(iter(_MAP_PAYLOAD_CACHE))
+            del _MAP_PAYLOAD_CACHE[oldest_key]
+
+
+def get_map_route_payload(filename: str) -> dict | None:
+    with _MAP_PAYLOAD_LOCK:
+        return _MAP_PAYLOAD_CACHE.get(filename)
 
 
 def resolver_referencia_local(texto: str) -> dict:
@@ -481,6 +500,48 @@ def calcular_ruta_evacuacion(
                 modo=modo,
             )
         )
+        dist_lahar_m = gis.distancia_a_lahar_metros(float(lat), float(lon))
+        nivel_riesgo = (
+            "EN_LAHAR"
+            if snap["en_zona_amenaza"]
+            else ("PRECAUCION" if dist_lahar_m <= 500.0 else "FUERA_DE_LAHAR")
+        )
+        _guardar_map_payload(
+            Path(mapa_path).name,
+            {
+                "tipo": "evacuacion",
+                "en_cobertura": True,
+                "bloqueada_sin_alternativa": False,
+                "origen": {
+                    "nombre": origen_nombre,
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "snap_m": snap["snap_m"],
+                },
+                "destino": destino,
+                "riesgo": {
+                    "nivel": nivel_riesgo,
+                    "en_lahar": snap["en_zona_amenaza"],
+                    "dist_lahar_m": round(dist_lahar_m, 1),
+                },
+                "requiere_escape": snap["requiere_escape"],
+                "distancia_escape_m": snap["distancia_escape_m"],
+                "distancia_km": distancia_km,
+                "tiempo_min": tiempo_min,
+                "velocidad_kmh": vel_kmh,
+                "silla_ruedas": silla_ruedas,
+                "cumple_limite_30_min": cumple_30_min,
+                "requiere_vehiculo_brigada": requiere_brigada,
+                "comparativa_grafo_completo": {
+                    "distancia_km": dist_comp_km,
+                    "cruza_zona_lahar": cruza_sin_filtro,
+                },
+                "coords_escape": [[a, b] for a, b in coords_esc],
+                "coords_seguro": [[a, b] for a, b in coords_seg],
+                "coords_completo": [[a, b] for a, b in coords_comp],
+                "bloqueos_aplicados": 0,
+            },
+        )
 
     return {
         "estado": "OK",
@@ -753,6 +814,47 @@ def calcular_ruta_brigada(
                 viajes=viajes_resultado,
                 coords_completo_ref=coords_completo_ref,
             )
+        )
+        _guardar_map_payload(
+            Path(mapa_path).name,
+            {
+                "tipo": "brigada",
+                "base": base_ps["nombre"],
+                "vehiculo": vehiculo_norm,
+                "total_registros": len(registros_norm),
+                "total_personas": sum(r["cantidad"] for r in registros_norm),
+                "total_sillas_ruedas": sum(r["sillas_req"] for r in registros_norm),
+                "num_viajes": len(viajes_resultado),
+                "distancia_total_km": round(dist_total_exacto_m / 1000.0, 2),
+                "tiempo_total_min": round(sum(v["tiempo_total_min"] for v in viajes_resultado), 1),
+                "viajes": [
+                    {
+                        "viaje_num": v["viaje_num"],
+                        "personas": v["personas"],
+                        "sillas_ruedas": v["sillas_ruedas"],
+                        "distancia_km": v["distancia_km"],
+                        "tiempo_total_min": v["tiempo_total_min"],
+                        "paradas": [
+                            {
+                                "nombre": p["nombre"],
+                                "lat": p["lat"],
+                                "lon": p["lon"],
+                                "condicion": p["condicion"],
+                                "direccion": p["direccion"],
+                            }
+                            for p in v["paradas"]
+                        ],
+                        "destino": {
+                            "id": v["destino"]["id"],
+                            "nombre": v["destino"]["nombre"],
+                            "lat": v["destino"]["lat"],
+                            "lon": v["destino"]["lon"],
+                        },
+                        "coords_ruta": [[a, b] for a, b in v["coords_ruta"]],
+                    }
+                    for v in viajes_resultado
+                ],
+            },
         )
 
     return {

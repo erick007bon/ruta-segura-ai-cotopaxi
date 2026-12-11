@@ -36,12 +36,18 @@ from src.config import (
 from src.cupos_store import cargar_cupos, descontar_cupo, reiniciar_simulacion, simular_llenado_punto
 from src.gis_engine import get_gis_engine
 from src.orchestrator import conversar, crear_orquestador
-from src.routing_tools import agregar_capas_base
+from src.routing_tools import (
+    _agregar_capa_cotopaxi,
+    _inyectar_banner_academico,
+    _marcador_numerado,
+    agregar_capas_base,
+    get_map_route_payload,
+)
 from vercel_app.api.fast_router import FastRouter
 
 FAST_ROUTER_SRV = FastRouter(PROJECT_ROOT / "vercel_app" / "api" / "data" / "chillos_graph.json.gz")
 
-WEB_DIR = PROJECT_ROOT / "web"
+WEB_DIR = PROJECT_ROOT / "vercel_app" / "web"
 UPLOADS_DIR = OUTPUTS_DIR / "uploads"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 MAPAS_DIR.mkdir(parents=True, exist_ok=True)
@@ -206,23 +212,83 @@ def api_mapa_datos():
     }
 
 
+@app.get("/api/mapa-ruta/{route_key}", response_class=HTMLResponse)
+def api_mapa_ruta(route_key: str):
+    bundle_path = PROJECT_ROOT / "vercel_app" / "api" / "data" / "vercel_bundle.json"
+    if not bundle_path.exists():
+        raise HTTPException(status_code=404, detail="Bundle de rutas no encontrado.")
+    rutas = json.loads(bundle_path.read_text(encoding="utf-8")).get("rutas_reales", {})
+    if route_key not in rutas:
+        raise HTTPException(status_code=404, detail="Ruta no encontrada.")
+
+    gis = get_gis_engine()
+    r = rutas[route_key]
+
+    if route_key == "brigada_oficial":
+        mapa = folium.Map(location=[-0.298, -78.462], zoom_start=13, tiles=None)
+        agregar_capas_base(mapa)
+        _agregar_capa_cotopaxi(gis, mapa)
+        colores = ["#1d4ed8", "#15803d", "#7e22ce"]
+        for idx, v in enumerate(r.get("viajes", [])):
+            color = colores[idx % len(colores)]
+            fg = folium.FeatureGroup(name=f"Viaje {v['viaje_num']} → {v['destino']['nombre']}", show=True)
+            folium.PolyLine(v["coords_ruta"], weight=5, color=color, tooltip=f"Viaje {v['viaje_num']}").add_to(fg)
+            for p_i, p in enumerate(v.get("paradas", []), start=1):
+                _marcador_numerado(
+                    p["lat"], p["lon"], f"{v['viaje_num']}.{p_i}", color,
+                    f"Parada {v['viaje_num']}.{p_i}: {p['nombre']}",
+                    f"<b>{p['nombre']}</b><br>{p.get('condicion', '')}",
+                ).add_to(fg)
+            d = v["destino"]
+            _marcador_numerado(d["lat"], d["lon"], "S", "#15803d", d["nombre"], d["nombre"]).add_to(fg)
+            fg.add_to(mapa)
+    else:
+        orig = r["origen"]
+        dest = r["destino"]
+        mapa = folium.Map(location=[orig["lat"], orig["lon"]], zoom_start=14, tiles=None)
+        agregar_capas_base(mapa)
+        _agregar_capa_cotopaxi(gis, mapa)
+        if r.get("coords_completo"):
+            fg_c = folium.FeatureGroup(name="Ruta sin filtro (Grafo completo)", show=True)
+            folium.PolyLine(r["coords_completo"], weight=4, color="#ea580c", dash_array="8, 6", tooltip="Sin filtro").add_to(fg_c)
+            fg_c.add_to(mapa)
+        if r.get("coords_escape"):
+            fg_e = folium.FeatureGroup(name="Paso 1: Salida de zona de amenaza", show=True)
+            folium.PolyLine(r["coords_escape"], weight=5, color="#db2777", tooltip="Escape de lahar").add_to(fg_e)
+            fg_e.add_to(mapa)
+        fg_s = folium.FeatureGroup(name="Ruta Segura", show=True)
+        folium.PolyLine(r["coords_seguro"], weight=6, color="#1d4ed8", tooltip=f"Ruta segura a {dest['nombre']}").add_to(fg_s)
+        _marcador_numerado(orig["lat"], orig["lon"], "1", "#0f172a", orig["nombre"], orig["nombre"]).add_to(fg_s)
+        _marcador_numerado(dest["lat"], dest["lon"], "F", "#15803d", dest["nombre"], dest["nombre"]).add_to(fg_s)
+        fg_s.add_to(mapa)
+
+    folium.LayerControl(collapsed=False).add_to(mapa)
+    _inyectar_banner_academico(mapa)
+    return HTMLResponse(content=mapa.get_root().render())
+
+
 def _empaquetar_respuesta_chat(res: dict) -> dict:
     mapa_path = res.get("mapa_html")
     mapa_url = None
     mapa_filename = None
-    route_key = None
+    ruta_dinamica = None
+    ruta_brigada_data = None
     if mapa_path and Path(mapa_path).exists():
         mapa_filename = Path(mapa_path).name
         mapa_url = f"/mapas/{mapa_filename}"
-        stem = Path(mapa_path).stem
-        if stem in ("conocoto_silla", "origen_lahar", "conocoto_sin_ps11", "brigada_oficial"):
-            route_key = stem
+        cached = get_map_route_payload(mapa_filename)
+        if cached:
+            if cached.get("tipo") == "evacuacion":
+                ruta_dinamica = cached
+            elif cached.get("tipo") == "brigada":
+                ruta_brigada_data = cached
     return {
         "respuesta": res["respuesta"],
         "tools_usadas": res["tools_usadas"],
         "mapa_url": mapa_url,
         "mapa_filename": mapa_filename,
-        "route_key": route_key,
+        "ruta_dinamica": ruta_dinamica,
+        "ruta_brigada_data": ruta_brigada_data,
         "cupos_locales": _cupos_locales_resumen(),
     }
 
@@ -701,8 +767,7 @@ def api_evaluacion():
 
 
 if __name__ == "__main__":
-    default_port = "7860" if "SPACE_ID" in os.environ else "8000"
-    port = int(os.getenv("PORT", default_port))
-    default_host = "0.0.0.0" if ("PORT" in os.environ or "SPACE_ID" in os.environ) else "127.0.0.1"
+    port = int(os.getenv("PORT", "8000"))
+    default_host = "0.0.0.0" if "PORT" in os.environ else "127.0.0.1"
     host = os.getenv("HOST", default_host)
     uvicorn.run("server:app", host=host, port=port, reload=False)
