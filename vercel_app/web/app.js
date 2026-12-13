@@ -248,7 +248,12 @@ document.querySelectorAll("[data-close-sheet]").forEach((btn) => {
 });
 document.getElementById("mobileSheetBackdrop")?.addEventListener("click", () => setMobileSheet("none"));
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && viewOps?.dataset.sheet && viewOps.dataset.sheet !== "none") {
+  if (e.key !== "Escape") return;
+  if (escapeNav.open) {
+    closeEscapeHud();
+    return;
+  }
+  if (viewOps?.dataset.sheet && viewOps.dataset.sheet !== "none") {
     setMobileSheet("none");
   }
 });
@@ -285,6 +290,10 @@ btnShowChat?.addEventListener("click", () => {
    2. MAPA LEAFLET FULLSCREEN INTERACTIVO (ESRI SIN CLAVE)
    ═══════════════════════════════════════════════════════════════════ */
 function initInteractiveMap() {
+  if (typeof L === "undefined") {
+    showToast("📡 Mapa base sin conexión: Modo Ciudadano, Silbato SOS y Checklist siguen activos.");
+    return;
+  }
   liveMap = L.map("liveMap", {
     center: [-0.295, -78.465],
     zoom: 13,
@@ -493,16 +502,30 @@ function buildCumDist(coords) {
   return cum;
 }
 
-function computeProjectionFraction(pointLatLng, coords, cumDist) {
-  if (!coords || coords.length < 2 || !cumDist || cumDist.length < 2) return 0;
+function getFullRouteCoords(r) {
+  const esc = r?.coords_escape || [];
+  const seg = r?.coords_seguro || [];
+  return esc.length && seg.length ? [...esc, ...seg.slice(1)] : (esc.length ? esc : seg);
+}
+
+function clearDynamicEscapeRoute() {
+  lastDynamicRoute = null;
+  document.getElementById("btnVehEscapeHud")?.classList.add("hidden");
+}
+
+function computeProjectionInfo(pointLatLng, coords, cumDist) {
+  if (!coords || coords.length < 2 || !cumDist || cumDist.length < 2) {
+    return { frac: 0, offRouteM: Infinity };
+  }
   const total = cumDist[cumDist.length - 1] || 0;
-  if (total <= 0) return 0;
+  if (total <= 0) return { frac: 0, offRouteM: Infinity };
 
   const pLat = pointLatLng[0];
   const pLon = pointLatLng[1];
   const cosLat = Math.cos((pLat * Math.PI) / 180) || 1;
   let bestDistSq = Infinity;
   let bestCumDist = 0;
+  let bestProj = coords[0];
 
   for (let i = 1; i < coords.length; i++) {
     const aLat = coords[i - 1][0], aLon = coords[i - 1][1];
@@ -520,11 +543,19 @@ function computeProjectionFraction(pointLatLng, coords, cumDist) {
     const dSq = errX * errX + errY * errY;
     if (dSq < bestDistSq) {
       bestDistSq = dSq;
+      bestProj = [projLat, projLon];
       const segLen = cumDist[i] - cumDist[i - 1];
       bestCumDist = cumDist[i - 1] + t * segLen;
     }
   }
-  return Math.max(0, Math.min(1, bestCumDist / total));
+  return {
+    frac: Math.max(0, Math.min(1, bestCumDist / total)),
+    offRouteM: haversineKm([pLat, pLon], bestProj) * 1000,
+  };
+}
+
+function computeProjectionFraction(pointLatLng, coords, cumDist) {
+  return computeProjectionInfo(pointLatLng, coords, cumDist).frac;
 }
 
 function sampleCoordAtFraction(coords, cum, frac) {
@@ -596,6 +627,7 @@ function renderVehicleAtProgress() {
 
 function renderBrigadeRoute(r, brigadeTripIdx = 0, downloadUrl = "/api/mapa-ruta/brigada_oficial") {
   if (!r?.viajes?.length || !liveMap || !activeRouteLayer) return;
+  clearDynamicEscapeRoute();
   stopVehicleAnim();
   activeRouteLayer.clearLayers();
   const tripPills = document.getElementById("tripPills");
@@ -686,6 +718,7 @@ function displayRouteKey(routeKey, brigadeTripIdx = 0, downloadUrl = null) {
     return;
   }
 
+  clearDynamicEscapeRoute();
   stopVehicleAnim();
   activeRouteLayer.clearLayers();
   const tripPills = document.getElementById("tripPills");
@@ -693,9 +726,7 @@ function displayRouteKey(routeKey, brigadeTripIdx = 0, downloadUrl = null) {
   tripPills.classList.add("hidden");
 
   vehAnim.isBrigade = false;
-  const escCoords = r.coords_escape || [];
-  const segCoords = r.coords_seguro || [];
-  const fullCoords = escCoords.length && segCoords.length ? [...escCoords, ...segCoords.slice(1)] : (escCoords.length ? escCoords : segCoords);
+  const fullCoords = getFullRouteCoords(r);
   if (r.coords_completo?.length) {
     L.polyline(r.coords_completo, {
       color: "#ea580c", weight: 4, dashArray: "8, 6", opacity: 0.85,
@@ -894,7 +925,10 @@ function buildCitizenRouteHtml(r) {
       </div>
     </div>
     ${stepsHtml ? `<details open><summary style="cursor:pointer;font-size:12px;font-weight:700;color:#7dd3fc;">🧭 Indicaciones reales calle por calle (${r.instrucciones.length} tramos)</summary><ol class="turn-steps-list">${stepsHtml}</ol></details>` : ""}
-    <button type="button" class="btn btn-primary btn-sm" id="btnCitizenViewMap">🗺️ Ver ruta animada en el mapa →</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+      <button type="button" class="btn btn-danger-soft btn-sm" id="btnStartEscapeHud">🚨 Modo Huida (Pantalla completa + Voz)</button>
+      <button type="button" class="btn btn-primary btn-sm" id="btnCitizenViewMap">🗺️ Ver ruta animada en el mapa →</button>
+    </div>
   `;
 }
 
@@ -905,6 +939,7 @@ function renderDynamicRoute(r, downloadUrl = null) {
     return;
   }
   if (r.bloqueada_sin_alternativa) {
+    clearDynamicEscapeRoute();
     activeRouteLayer.clearLayers();
     stopVehicleAnim();
     vehicleHud.classList.add("hidden");
@@ -921,10 +956,12 @@ function renderDynamicRoute(r, downloadUrl = null) {
   }
   vehAnim.isBrigade = false;
   vehAnim.brigadeData = null;
+  lastDynamicRoute = r;
+  document.getElementById("btnVehEscapeHud")?.classList.remove("hidden");
 
   const esc = r.coords_escape || [];
   const seg = r.coords_seguro || [];
-  const fullCoords = esc.length && seg.length ? [...esc, ...seg.slice(1)] : (esc.length ? esc : seg);
+  const fullCoords = getFullRouteCoords(r);
 
   if (r.coords_completo?.length) {
     L.polyline(r.coords_completo, {
@@ -1010,6 +1047,9 @@ async function calculateAndShowDynamicRoute(lat, lon, silla = false, { sourceLab
         box.classList.remove("hidden");
         box.style.borderColor = r.riesgo?.en_lahar || r.bloqueada_sin_alternativa ? "rgba(239,68,68,0.65)" : "rgba(56,189,248,0.55)";
         box.innerHTML = buildCitizenRouteHtml(r);
+        document.getElementById("btnStartEscapeHud")?.addEventListener("click", () => {
+          openEscapeHud(r);
+        });
         document.getElementById("btnCitizenViewMap")?.addEventListener("click", () => {
           switchTab("ops");
           setMobileSheet("none");
@@ -2156,8 +2196,10 @@ document.querySelectorAll(".chip").forEach((chip) => {
 document.getElementById("btnNewChat").addEventListener("click", () => {
   stopAutoDrill();
   stopVehicleAnim();
+  clearDynamicEscapeRoute();
+  closeEscapeHud();
   if (activeRouteLayer) activeRouteLayer.clearLayers();
-  if (clickPinMarker) { liveMap.removeLayer(clickPinMarker); clickPinMarker = null; }
+  if (clickPinMarker && liveMap) { liveMap.removeLayer(clickPinMarker); clickPinMarker = null; }
   vehicleHud.classList.add("hidden");
   btnDownloadMap.classList.add("hidden");
   setAlertLevel("normal");
@@ -2216,11 +2258,15 @@ document.getElementById("btnResetSim").addEventListener("click", async () => {
     stopAutoDrill();
     stopLaharTimer();
     stopVehicleAnim();
+    clearDynamicEscapeRoute();
+    closeEscapeHud();
     lastCitizenOrigin = null;
     citizenLastPos = null;
+    const citBox = document.getElementById("citizenRouteBox");
+    if (citBox) { citBox.classList.add("hidden"); citBox.innerHTML = ""; }
     if (activeRouteLayer) activeRouteLayer.clearLayers();
     if (activeBlockagesLayer) activeBlockagesLayer.clearLayers();
-    if (clickPinMarker) { liveMap.removeLayer(clickPinMarker); clickPinMarker = null; }
+    if (clickPinMarker && liveMap) { liveMap.removeLayer(clickPinMarker); clickPinMarker = null; }
     vehicleHud.classList.add("hidden");
     renderBlockagesOnMap([]);
     renderLaharFront(0);
@@ -2338,16 +2384,546 @@ function initPwaAndOfflineMonitor() {
   syncOnlineUi();
 }
 
-// Inicialización
+/* ═══════════════════════════════════════════════════════════════════
+   FASE 4: MODO HUIDA (PANTALLA COMPLETA) · VOZ OFFLINE · SILBATO 3 kHz
+   ═══════════════════════════════════════════════════════════════════ */
+let lastDynamicRoute = null;
+let cachedSpeechVoices = [];
+
+const rescueWhistle = {
+  active: false,
+  starting: false,
+  ctx: null,
+  osc: null,
+  gain: null,
+  timerId: null,
+  stepIdx: 0,
+};
+
+// Patrón SOS Morse (on/off ms): 3 cortos, 3 largos, 3 cortos + pausa
+const SOS_PATTERN = [
+  [true, 150], [false, 110], [true, 150], [false, 110], [true, 150], [false, 260],
+  [true, 420], [false, 130], [true, 420], [false, 130], [true, 420], [false, 260],
+  [true, 150], [false, 110], [true, 150], [false, 110], [true, 150], [false, 900],
+];
+
+function syncWhistleButtons() {
+  const btns = [document.getElementById("btnSosWhistle"), document.getElementById("btnEscWhistle")];
+  btns.forEach((b) => {
+    if (!b) return;
+    b.classList.toggle("is-ringing", rescueWhistle.active);
+    b.setAttribute("aria-pressed", rescueWhistle.active ? "true" : "false");
+    b.textContent = rescueWhistle.active ? "🔇 Detener Silbato SOS" : (b.id === "btnSosWhistle" ? "📢 Silbato SOS (3 kHz)" : "📢 Silbato SOS");
+  });
+}
+
+function stopRescueWhistle() {
+  rescueWhistle.active = false;
+  rescueWhistle.starting = false;
+  if (rescueWhistle.timerId) {
+    clearTimeout(rescueWhistle.timerId);
+    rescueWhistle.timerId = null;
+  }
+  try {
+    if (rescueWhistle.gain && rescueWhistle.ctx) {
+      rescueWhistle.gain.gain.cancelScheduledValues(rescueWhistle.ctx.currentTime);
+      rescueWhistle.gain.gain.setValueAtTime(0.0001, rescueWhistle.ctx.currentTime);
+    }
+    if (rescueWhistle.osc) {
+      rescueWhistle.osc.stop();
+      rescueWhistle.osc.disconnect();
+    }
+    if (rescueWhistle.gain) rescueWhistle.gain.disconnect();
+    if (rescueWhistle.ctx && rescueWhistle.ctx.state !== "closed") {
+      rescueWhistle.ctx.close().catch(() => {});
+    }
+  } catch (_) {}
+  rescueWhistle.osc = null;
+  rescueWhistle.gain = null;
+  rescueWhistle.ctx = null;
+  rescueWhistle.stepIdx = 0;
+  syncWhistleButtons();
+}
+
+function runWhistleStep() {
+  if (!rescueWhistle.active || !rescueWhistle.ctx || !rescueWhistle.gain) return;
+  const [isOn, durMs] = SOS_PATTERN[rescueWhistle.stepIdx % SOS_PATTERN.length];
+  rescueWhistle.stepIdx += 1;
+  const now = rescueWhistle.ctx.currentTime;
+  rescueWhistle.gain.gain.cancelScheduledValues(now);
+  rescueWhistle.gain.gain.setTargetAtTime(isOn ? 0.30 : 0.0001, now, 0.012);
+  rescueWhistle.timerId = setTimeout(runWhistleStep, durMs);
+}
+
+async function toggleRescueWhistle() {
+  if (rescueWhistle.starting) return;
+  if (rescueWhistle.active) {
+    stopRescueWhistle();
+    showToast("🔇 Silbato SOS detenido.");
+    return;
+  }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) {
+    showToast("Tu navegador no soporta audio Web Audio API.");
+    return;
+  }
+  rescueWhistle.starting = true;
+  try {
+    const ctx = new AudioCtx();
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
+    if (ctx.state !== "running") {
+      ctx.close().catch(() => {});
+      throw new Error("El navegador bloqueó el audio. Toca de nuevo para permitir sonido.");
+    }
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(3000, ctx.currentTime);
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    rescueWhistle.ctx = ctx;
+    rescueWhistle.osc = osc;
+    rescueWhistle.gain = gain;
+    rescueWhistle.active = true;
+    rescueWhistle.starting = false;
+    rescueWhistle.stepIdx = 0;
+    syncWhistleButtons();
+    runWhistleStep();
+    showToast("📢 Silbato SOS activo (3,000 Hz · patrón SOS).");
+  } catch (err) {
+    stopRescueWhistle();
+    showToast("No se pudo activar el silbato: " + err.message);
+  }
+}
+
+const escapeNav = {
+  open: false,
+  route: null,
+  fullCoords: [],
+  cumDistKm: [],
+  totalMeters: 0,
+  escEndFrac: 0,
+  stepBoundsM: [],
+  progress: 0,
+  voiceEnabled: true,
+  watchId: null,
+  simPlaying: false,
+  simRafId: null,
+  simLastTs: 0,
+  wasInLahar: false,
+  currentlyInLahar: false,
+  announcedLaharExit: false,
+  lastSpokenStepIdx: -1,
+  announcedMilestones: new Set(),
+  returnFocusEl: null,
+};
+
+function cancelEscapeVoice() {
+  try {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  } catch (_) {}
+}
+
+function refreshSpeechVoices() {
+  if (!("speechSynthesis" in window)) return;
+  try {
+    const v = window.speechSynthesis.getVoices();
+    if (v && v.length) cachedSpeechVoices = v;
+  } catch (_) {}
+}
+
+function pickSpanishVoice() {
+  if (!("speechSynthesis" in window)) return null;
+  const voices = cachedSpeechVoices.length ? cachedSpeechVoices : (window.speechSynthesis.getVoices() || []);
+  return (
+    voices.find((v) => /^es[-_](EC|419|CO|PE|MX)/i.test(v.lang)) ||
+    voices.find((v) => /^es/i.test(v.lang)) ||
+    null
+  );
+}
+
+function speakEscape(text) {
+  if (!escapeNav.voiceEnabled || !("speechSynthesis" in window) || !text) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    const v = pickSpanishVoice();
+    utter.lang = v?.lang || "es-419";
+    utter.rate = 1.02;
+    if (v) utter.voice = v;
+    window.speechSynthesis.speak(utter);
+  } catch (_) {}
+}
+
+function formatLiveMeters(meters) {
+  const m = Math.max(0, Math.round(meters));
+  if (m >= 1000) return `${(m / 1000).toFixed(2)} km`;
+  return `${m} m`;
+}
+
+function stopEscapeSim() {
+  escapeNav.simPlaying = false;
+  if (escapeNav.simRafId) {
+    cancelAnimationFrame(escapeNav.simRafId);
+    escapeNav.simRafId = null;
+  }
+  const btn = document.getElementById("btnEscSim");
+  if (btn) {
+    btn.setAttribute("aria-pressed", "false");
+    btn.textContent = "🧪 Solo demostración: simular caminata";
+  }
+}
+
+function stopEscapeGps() {
+  if (escapeNav.watchId !== null) {
+    navigator.geolocation.clearWatch(escapeNav.watchId);
+    escapeNav.watchId = null;
+  }
+  const btn = document.getElementById("btnEscGps");
+  if (btn) {
+    btn.setAttribute("aria-pressed", "false");
+    btn.textContent = "🛰️ SEGUIR CON MI GPS EN VIVO";
+  }
+}
+
+function updateEscapeHudAtFraction(frac, liveCoord = null, { suppressSpeech = false } = {}) {
+  const r = escapeNav.route;
+  if (!r) return;
+  const f = Math.max(0, Math.min(1, Number(frac) || 0));
+  escapeNav.progress = f;
+
+  const totalM = Math.max(1, escapeNav.totalMeters);
+  const traveledM = f * totalM;
+  const remainM = Math.max(0, totalM - traveledM);
+  const velKmh = Number(r.velocidad_kmh || (r.silla_ruedas ? 2 : 4));
+  const remainMin = (remainM / 1000 / Math.max(0.5, velKmh)) * 60;
+
+  document.getElementById("escDistBig").textContent = formatLiveMeters(remainM);
+  document.getElementById("escEtaBig").textContent = remainM <= 15 ? "LLEGADA" : `~${Math.max(1, Math.round(remainMin))} min`;
+  document.getElementById("escProgressFill").style.width = `${(f * 100).toFixed(1)}%`;
+
+  // Estado de riesgo en vivo con detección de entrada/salida del polígono de lahar
+  const inLaharNow = liveCoord
+    ? isPointInCotopaxi(liveCoord[0], liveCoord[1])
+    : Boolean(r.riesgo?.en_lahar && (escapeNav.escEndFrac > 0 ? f < escapeNav.escEndFrac : f < 0.05));
+
+  const prevInLahar = escapeNav.currentlyInLahar;
+  escapeNav.currentlyInLahar = inLaharNow;
+  if (inLaharNow) escapeNav.wasInLahar = true;
+
+  let speechArrival = null;
+  let speechLahar = null;
+  let speechMilestone = null;
+  let speechStep = null;
+
+  const banner = document.getElementById("escRiskBanner");
+  const riskTxt = document.getElementById("escRiskText");
+  banner.classList.remove("en-lahar", "precaucion", "fuera");
+
+  if (inLaharNow) {
+    const escRemM = Math.max(0, Math.round((escapeNav.escEndFrac - f) * totalM));
+    banner.classList.add("en-lahar");
+    riskTxt.textContent = escRemM > 0
+      ? `🚨 ESTÁS EN ZONA DE LAHAR — SAL YA (~${escRemM} m al borde)`
+      : "🚨 ESTÁS EN ZONA DE LAHAR — ALÉJATE DEL CAUCE AHORA";
+    if (!prevInLahar && liveCoord) {
+      escapeNav.announcedLaharExit = false;
+      speechLahar = `Alerta. Entraste en zona de lahar. Aléjate del cauce hacia ${r.destino.nombre}.`;
+    }
+  } else if (!escapeNav.wasInLahar && r.riesgo?.nivel === "PRECAUCION" && f < 0.25) {
+    banner.classList.add("precaucion");
+    riskTxt.textContent = "⚠️ PRECAUCIÓN — CERCA DEL CAUCE · NO CRUCES PUENTES";
+  } else {
+    banner.classList.add("fuera");
+    riskTxt.textContent = escapeNav.wasInLahar
+      ? "✅ YA SALISTE DEL LAHAR — SIGUE AL PUNTO SEGURO"
+      : "✅ FUERA DE LAHAR — SIGUE AL REFUGIO SEGURO";
+    if (prevInLahar && !escapeNav.announcedLaharExit) {
+      escapeNav.announcedLaharExit = true;
+      speechLahar = `Ya saliste de la zona de lahar. Continúa hacia ${r.destino.nombre}.`;
+    }
+  }
+
+  // Solo UNA instrucción activa (con fallback seguro si instrucciones viene vacío)
+  const steps = r.instrucciones || [];
+  if (steps.length > 0 && escapeNav.stepBoundsM.length === steps.length) {
+    let idx = escapeNav.stepBoundsM.findIndex((endM) => traveledM < endM);
+    if (idx === -1) idx = steps.length - 1;
+    const step = steps[idx];
+    const endM = escapeNav.stepBoundsM[idx];
+    const remStepM = Math.max(0, Math.round(endM - traveledM));
+
+    document.getElementById("escStepCounter").textContent = `PASO ${idx + 1} DE ${steps.length}`;
+    document.getElementById("escTurnRemain").textContent =
+      remainM <= 15 ? "Destino alcanzado" : `Tramo actual: ${remStepM} m`;
+    document.getElementById("escTurnAction").textContent =
+      remainM <= 15 ? `✅ Llegaste a ${r.destino.nombre}` : `➡️ ${step.texto}`;
+    document.getElementById("escTurnStreet").textContent =
+      idx + 1 < steps.length
+        ? `Siguiente: ${steps[idx + 1].texto}`
+        : `Destino final: ${r.destino.id} · ${r.destino.nombre}`;
+
+    if (idx !== escapeNav.lastSpokenStepIdx && remainM > 20) {
+      escapeNav.lastSpokenStepIdx = idx;
+      if (idx > 0) speechStep = step.texto;
+    }
+  } else {
+    document.getElementById("escStepCounter").textContent = "PASO 1 DE 1";
+    document.getElementById("escTurnRemain").textContent =
+      remainM <= 15 ? "Destino alcanzado" : `Restante: ${formatLiveMeters(remainM)}`;
+    document.getElementById("escTurnAction").textContent =
+      remainM <= 15 ? `✅ Llegaste a ${r.destino.nombre}` : `➡️ Dirígete hacia ${r.destino.nombre}`;
+    document.getElementById("escTurnStreet").textContent = `Destino final: ${r.destino.id} · ${r.destino.nombre}`;
+  }
+
+  // Hitos de voz (prioridad única por frame para no cortar mensajes críticos)
+  if (remainM <= 15 && !escapeNav.announcedMilestones.has(0)) {
+    escapeNav.announcedMilestones.add(0);
+    speechArrival = `Llegaste al punto seguro ${r.destino.nombre}. Presiona Ya estoy a salvo para avisar a tu familia.`;
+  } else if (totalM > 650 && remainM <= 500 && remainM > 220 && !escapeNav.announcedMilestones.has(500)) {
+    escapeNav.announcedMilestones.add(500);
+    speechMilestone = `Faltan quinientos metros para llegar a ${r.destino.nombre}.`;
+  } else if (totalM > 320 && remainM <= 200 && remainM > 30 && !escapeNav.announcedMilestones.has(200)) {
+    escapeNav.announcedMilestones.add(200);
+    speechMilestone = `Faltan doscientos metros para llegar a ${r.destino.nombre}.`;
+  }
+
+  if (!suppressSpeech) {
+    const chosen = speechArrival || speechLahar || speechMilestone || speechStep;
+    if (chosen) speakEscape(chosen);
+  }
+}
+
+function stepEscapeSimFrame(ts) {
+  if (!escapeNav.simPlaying || !escapeNav.open) return;
+  if (!escapeNav.simLastTs) escapeNav.simLastTs = ts;
+  const dt = Math.min(0.1, (ts - escapeNav.simLastTs) / 1000);
+  escapeNav.simLastTs = ts;
+
+  const nextF = Math.min(1, escapeNav.progress + dt / 18);
+  updateEscapeHudAtFraction(nextF, null);
+  if (nextF >= 1) {
+    stopEscapeSim();
+    return;
+  }
+  escapeNav.simRafId = requestAnimationFrame(stepEscapeSimFrame);
+}
+
+function openEscapeHud(r) {
+  if (!r || !r.en_cobertura || r.bloqueada_sin_alternativa) {
+    showToast("Primero calcula una ruta válida dentro del Valle de los Chillos.");
+    return;
+  }
+  stopEscapeSim();
+  stopEscapeGps();
+  escapeNav.returnFocusEl = document.activeElement;
+
+  const fullCoords = getFullRouteCoords(r);
+  const cumDistKm = buildCumDist(fullCoords);
+  const polyM = (cumDistKm[cumDistKm.length - 1] || 0) * 1000;
+  const totalM = Math.max(polyM, Number(r.distancia_km || 0) * 1000, 1);
+
+  const escMeters = Number(r.distancia_escape_m || 0);
+  const escEndFrac = r.requiere_escape && totalM > 0 ? Math.min(0.95, escMeters / totalM) : 0;
+
+  const steps = r.instrucciones || [];
+  const rawStepSum = steps.reduce((acc, s) => acc + Math.max(1, Number(s.metros || 0)), 0) || 1;
+  const scale = totalM / rawStepSum;
+  let runM = 0;
+  const stepBoundsM = steps.map((s) => {
+    runM += Math.max(1, Number(s.metros || 0)) * scale;
+    return runM;
+  });
+
+  escapeNav.open = true;
+  escapeNav.route = r;
+  escapeNav.fullCoords = fullCoords;
+  escapeNav.cumDistKm = cumDistKm;
+  escapeNav.totalMeters = totalM;
+  escapeNav.escEndFrac = escEndFrac;
+  escapeNav.stepBoundsM = stepBoundsM;
+  escapeNav.progress = 0;
+  escapeNav.wasInLahar = Boolean(r.riesgo?.en_lahar);
+  escapeNav.currentlyInLahar = Boolean(r.riesgo?.en_lahar);
+  escapeNav.announcedLaharExit = false;
+  escapeNav.lastSpokenStepIdx = -1;
+  escapeNav.announcedMilestones = new Set();
+
+  document.getElementById("escDestName").textContent = `${r.destino.id} · ${r.destino.nombre}`;
+  document.getElementById("escSubMeta").textContent =
+    `Cupos libres: ${Number(r.destino.cupo_disponible || 0).toLocaleString()} · ${r.silla_ruedas ? "♿ 2 km/h" : "🚶 4 km/h"} · NO cruces puentes ni ríos`;
+
+  document.getElementById("escapeHudOverlay")?.classList.remove("hidden");
+  updateEscapeHudAtFraction(0, null, { suppressSpeech: true });
+  document.getElementById("btnEscClose")?.focus();
+
+  if (totalM <= 15) {
+    escapeNav.announcedMilestones.add(0);
+    speakEscape(`Ya te encuentras junto al punto seguro ${r.destino.nombre}. Presiona Ya estoy a salvo para avisar a tu familia.`);
+  } else {
+    const distTxt = formatLiveMeters(totalM);
+    const firstStep = steps[0]?.texto ? ` ${steps[0].texto}.` : "";
+    const intro = r.riesgo?.en_lahar
+      ? `Alerta. Estás en zona de lahar. Evacúa hacia ${r.destino.nombre}, a ${distTxt}. No cruces puentes.${firstStep}`
+      : `Ruta segura hacia ${r.destino.nombre}, distancia ${distTxt}. No cruces puentes.${firstStep}`;
+    speakEscape(intro);
+  }
+}
+
+function closeEscapeHud({ keepWhistle = false } = {}) {
+  escapeNav.open = false;
+  stopEscapeSim();
+  stopEscapeGps();
+  cancelEscapeVoice();
+  if (!keepWhistle) stopRescueWhistle();
+  document.getElementById("escapeHudOverlay")?.classList.add("hidden");
+  if (escapeNav.returnFocusEl && typeof escapeNav.returnFocusEl.focus === "function") {
+    try { escapeNav.returnFocusEl.focus(); } catch (_) {}
+  }
+  escapeNav.returnFocusEl = null;
+}
+
+function initEscapeHudAndWhistle() {
+  refreshSpeechVoices();
+  if ("speechSynthesis" in window && "onvoiceschanged" in window.speechSynthesis) {
+    window.speechSynthesis.addEventListener("voiceschanged", refreshSpeechVoices);
+  }
+
+  document.getElementById("btnSosWhistle")?.addEventListener("click", toggleRescueWhistle);
+  document.getElementById("btnEscWhistle")?.addEventListener("click", toggleRescueWhistle);
+
+  document.getElementById("btnVehEscapeHud")?.addEventListener("click", () => {
+    if (lastDynamicRoute) openEscapeHud(lastDynamicRoute);
+  });
+  document.getElementById("btnEscClose")?.addEventListener("click", () => closeEscapeHud());
+
+  const btnVoice = document.getElementById("btnEscVoice");
+  btnVoice?.addEventListener("click", () => {
+    escapeNav.voiceEnabled = !escapeNav.voiceEnabled;
+    btnVoice.setAttribute("aria-pressed", escapeNav.voiceEnabled ? "true" : "false");
+    btnVoice.textContent = escapeNav.voiceEnabled ? "🔊 Voz: ON" : "🔇 Voz: OFF";
+    if (!escapeNav.voiceEnabled) {
+      cancelEscapeVoice();
+    } else if (escapeNav.route) {
+      speakEscape(`Voz activada. Faltan ${document.getElementById("escDistBig")?.textContent} hacia ${escapeNav.route.destino.nombre}.`);
+    }
+  });
+
+  document.getElementById("btnEscSim")?.addEventListener("click", () => {
+    if (!escapeNav.route) return;
+    if (escapeNav.simPlaying) {
+      stopEscapeSim();
+      return;
+    }
+    stopEscapeGps();
+    if (escapeNav.progress >= 1) {
+      escapeNav.progress = 0;
+      escapeNav.wasInLahar = Boolean(escapeNav.route.riesgo?.en_lahar);
+      escapeNav.currentlyInLahar = escapeNav.wasInLahar;
+      escapeNav.announcedLaharExit = false;
+      escapeNav.lastSpokenStepIdx = -1;
+      escapeNav.announcedMilestones = new Set();
+    }
+    escapeNav.simPlaying = true;
+    escapeNav.simLastTs = 0;
+    const btn = document.getElementById("btnEscSim");
+    if (btn) {
+      btn.setAttribute("aria-pressed", "true");
+      btn.textContent = "⏸ Pausar simulación";
+    }
+    escapeNav.simRafId = requestAnimationFrame(stepEscapeSimFrame);
+  });
+
+  document.getElementById("btnEscGps")?.addEventListener("click", () => {
+    if (!("geolocation" in navigator)) {
+      showToast("Tu navegador no soporta GPS en vivo.");
+      return;
+    }
+    if (escapeNav.watchId !== null) {
+      stopEscapeGps();
+      showToast("GPS del Modo Huida detenido.");
+      return;
+    }
+    stopEscapeSim();
+    stopGpsTracking();
+    const btn = document.getElementById("btnEscGps");
+    if (btn) {
+      btn.setAttribute("aria-pressed", "true");
+      btn.textContent = "🛰️ GPS EN VIVO: ACTIVO";
+    }
+    escapeNav.watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (!escapeNav.open || !escapeNav.fullCoords.length) return;
+        const lat = Number(pos.coords.latitude.toFixed(5));
+        const lon = Number(pos.coords.longitude.toFixed(5));
+        const distChillosKm = haversineKm([lat, lon], [-0.295, -78.465]);
+        if (distChillosKm > 12) {
+          stopEscapeGps();
+          showToast(`🛰️ Tu GPS está a ${distChillosKm.toFixed(1)} km fuera del Valle de los Chillos. Usa la simulación de prueba.`);
+          return;
+        }
+        const { frac, offRouteM } = computeProjectionInfo([lat, lon], escapeNav.fullCoords, escapeNav.cumDistKm);
+        if (offRouteM > 150) {
+          document.getElementById("escTurnRemain").textContent = `⚠️ Fuera de ruta (+${Math.round(offRouteM)} m)`;
+          showToast(`⚠️ Estás a ${Math.round(offRouteM)} m fuera de la ruta trazada.`);
+          return;
+        }
+        citizenLastPos = { lat, lon };
+        updateEscapeHudAtFraction(frac, [lat, lon]);
+      },
+      (err) => {
+        stopEscapeGps();
+        showToast("No se pudo seguir tu GPS: " + err.message);
+      },
+      { enableHighAccuracy: true, maximumAge: 3000, timeout: 12000 }
+    );
+  });
+
+  document.getElementById("btnEscGoSos")?.addEventListener("click", () => {
+    const r = escapeNav.route;
+    closeEscapeHud({ keepWhistle: true });
+    switchTab("citizen");
+    document.getElementById("sosSilla").checked = Boolean(r?.silla_ruedas);
+    document.getElementById("sosForm")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    document.getElementById("sosNombre")?.focus();
+    showToast("Completa tu nombre en Tarjeta 2 (SOS) para pedir rescate.");
+  });
+
+  document.getElementById("btnEscGoSafe")?.addEventListener("click", () => {
+    const r = escapeNav.route;
+    closeEscapeHud();
+    switchTab("citizen");
+    const sel = document.getElementById("safePunto");
+    if (sel && r?.destino?.id) sel.value = r.destino.id;
+    document.getElementById("safeForm")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    document.getElementById("safeNombre")?.focus();
+    showToast("Registra tu nombre en Tarjeta 3 para avisar a tu familia.");
+  });
+
+  const cleanupMedia = () => {
+    stopRescueWhistle();
+    cancelEscapeVoice();
+    stopEscapeGps();
+  };
+  window.addEventListener("beforeunload", cleanupMedia);
+  window.addEventListener("pagehide", cleanupMedia);
+}
+
+// Inicialización (funciones críticas offline primero; mapa protegido si Leaflet no cargó offline)
 if (window.innerWidth > 768 && window.innerWidth <= 1024) {
   chatDock?.classList.add("is-collapsed");
   btnShowChat?.classList.remove("hidden");
 }
+initOfflineChecklist();
+initPwaAndOfflineMonitor();
+initEscapeHudAndWhistle();
 initAshParticles();
 animateHeroCounters();
 initInteractiveMap();
 addWelcomeMessage();
 loadInitialData();
 startLiveSyncPolling();
-initOfflineChecklist();
-initPwaAndOfflineMonitor();

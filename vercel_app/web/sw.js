@@ -1,11 +1,11 @@
-const CACHE_STATIC = "ruta-segura-static-v4";
-const CACHE_DATA = "ruta-segura-data-v4";
+const CACHE_STATIC = "ruta-segura-static-v5";
+const CACHE_DATA = "ruta-segura-data-v5";
 
 const PRECACHE_STATIC = [
   "/",
   "/manifest.json",
-  "/static/styles.css?v=4",
-  "/static/app.js?v=4",
+  "/static/styles.css?v=5",
+  "/static/app.js?v=5",
   "/static/cotopaxi-bg.webp",
   "/static/icon-coe.svg"
 ];
@@ -19,8 +19,8 @@ const PRECACHE_DATA = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     Promise.all([
-      caches.open(CACHE_STATIC).then((cache) => cache.addAll(PRECACHE_STATIC).catch(() => null)),
-      caches.open(CACHE_DATA).then((cache) => cache.addAll(PRECACHE_DATA).catch(() => null)),
+      caches.open(CACHE_STATIC).then((cache) => Promise.allSettled(PRECACHE_STATIC.map((u) => cache.add(u)))),
+      caches.open(CACHE_DATA).then((cache) => Promise.allSettled(PRECACHE_DATA.map((u) => cache.add(u)))),
     ])
   );
   self.skipWaiting();

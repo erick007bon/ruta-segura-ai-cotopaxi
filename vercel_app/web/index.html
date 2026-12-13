@@ -13,7 +13,7 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
 </head>
 <body data-alert="normal">
   <!-- Escenario Cinemático del Volcán Cotopaxi (4 niveles de alerta + partículas) -->
@@ -298,6 +298,7 @@
             <button type="button" class="btn btn-primary btn-sm" id="btnVehPlay">⏸ Pausar</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btnVehRestart">↺</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btnVehSpeed">2x</button>
+            <button type="button" class="btn btn-danger-soft btn-sm hidden" id="btnVehEscapeHud" title="Abrir navegación en pantalla completa con metros en vivo y voz">🚨 Modo Huida</button>
             <div class="trip-pills hidden" id="tripPills"></div>
             <a class="btn btn-ghost btn-sm hidden" id="btnDownloadMap" download>⬇️ HTML</a>
           </div>
@@ -422,6 +423,7 @@
                 <button type="button" class="btn btn-whatsapp btn-sm" id="btnSosWhatsapp">📲 WhatsApp SOS</button>
                 <button type="button" class="btn btn-ghost btn-sm" id="btnSosSms">💬 SMS</button>
                 <a class="btn btn-ecu911 btn-sm" href="tel:911" title="Solo en emergencia real">📞 Llamar ECU 911</a>
+                <button type="button" class="btn btn-whistle btn-sm" id="btnSosWhistle" aria-pressed="false" title="Pitido agudo intermitente de 3,000 Hz (100% offline)">📢 Silbato SOS (3 kHz)</button>
               </div>
             </div>
             <div class="citizen-result hidden" id="sosConfirmBox"></div>
@@ -642,7 +644,56 @@
     </nav>
   </div>
 
+  <!-- MODO NAVEGACIÓN DE HUIDA (PANTALLA COMPLETA · METROS EN VIVO · VOZ · SILBATO SOS) -->
+  <div class="escape-hud-overlay hidden" id="escapeHudOverlay" role="dialog" aria-modal="true" aria-label="Modo Navegación de Huida">
+    <div class="escape-hud-shell">
+      <div class="esc-top-bar">
+        <button type="button" class="btn btn-ghost btn-sm" id="btnEscClose">✕ Salir</button>
+        <div class="esc-top-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnEscVoice" aria-pressed="true">🔊 Voz: ON</button>
+          <button type="button" class="btn btn-whistle btn-sm" id="btnEscWhistle" aria-pressed="false">📢 Silbato SOS</button>
+        </div>
+      </div>
+
+      <div class="esc-risk-banner fuera" id="escRiskBanner" aria-live="assertive">
+        <span id="escRiskText">✅ FUERA DE LAHAR — SIGUE AL REFUGIO</span>
+      </div>
+
+      <div class="esc-metric-card">
+        <div class="esc-dest-kicker" id="escDestKicker">DESTINO SEGURO MÁS CERCANO</div>
+        <div class="esc-dest-name" id="escDestName">PS-11 · Parque La Moya</div>
+        <div class="esc-dist-row">
+          <div class="esc-dist-big mono" id="escDistBig">1.09 km</div>
+          <div class="esc-eta-chip mono" id="escEtaBig">~16 min</div>
+        </div>
+        <div class="esc-progress-bg">
+          <div class="esc-progress-fill" id="escProgressFill" style="width:0%"></div>
+        </div>
+        <div class="esc-submeta mono" id="escSubMeta">Cupos libres: 17,000 · NO cruces puentes ni el cauce</div>
+      </div>
+
+      <div class="esc-turn-card">
+        <div class="esc-turn-head">
+          <span class="mono" id="escStepCounter">PASO 1 DE 1</span>
+          <span class="mono esc-turn-remain" id="escTurnRemain">En este tramo: 0 m</span>
+        </div>
+        <div class="esc-turn-action" id="escTurnAction">➡️ Continúa por la vía segura</div>
+        <div class="esc-turn-street" id="escTurnStreet">Sin cruzar ríos ni puentes</div>
+      </div>
+
+      <div class="esc-live-controls">
+        <button type="button" class="btn-giant btn-giant-blue esc-gps-primary" id="btnEscGps" aria-pressed="false">🛰️ SEGUIR CON MI GPS EN VIVO</button>
+        <button type="button" class="btn btn-ghost btn-sm esc-sim-btn" id="btnEscSim" aria-pressed="false">🧪 Solo demostración: simular caminata</button>
+      </div>
+
+      <div class="esc-bottom-actions">
+        <button type="button" class="btn-giant btn-giant-red esc-action-btn" id="btnEscGoSos">🆘 Pedir Rescate SOS</button>
+        <button type="button" class="btn-giant btn-giant-green esc-action-btn" id="btnEscGoSafe">✅ Ya estoy a salvo</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast-container" id="toastContainer"></div>
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>
