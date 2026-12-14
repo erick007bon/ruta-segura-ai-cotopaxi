@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -83,7 +84,17 @@ def extraer_lista_brigada_dict(ruta_imagen: str | Path = IMAGEN_BRIGADA_PATH) ->
     )
 
     llm = get_llm(temperature=0.0)
-    raw_text = extraer_texto_llm(llm.invoke([msg]))
+    raw_text = ""
+    for intento in range(3):
+        try:
+            raw_text = extraer_texto_llm(llm.invoke([msg]))
+            break
+        except Exception as exc:
+            err_msg = str(exc)
+            if intento < 2 and ("429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg):
+                time.sleep(15 * (intento + 1))
+                continue
+            raise
     raw_clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.IGNORECASE)
     data = json.loads(raw_clean)
 
