@@ -124,3 +124,6 @@ python -m src.evaluation
 1. **Cobertura geográfica local:** Los grafos incluidos cubren un radio de `7 km` alrededor de `(-0.29, -78.46)`, abarcando `PS-11 Parque La Moya` (`17,000`), `PS-12 Planta de Tratamiento Puengasí` (`65,500`), `PS-27 Parque Metropolitano Sur` (`50,000`) y `PS-28 Parque la Armenia` (`50,000`) con enganche a calle real de `snap <= 1,000 m`. Ubicaciones fuera de este perímetro (ej. norte de Quito o Guayaquil) se reportan explícitamente como fuera de cobertura sin inventar rutas.
 2. **Datos académicos:** Las reglas, tiempos, velocidades y lista manuscrita corresponden a un ejercicio simulado.
 3. **Dependencia de cuota API:** Las llamadas conversacionales y de visión dependen de la disponibilidad y límites RPM/RPD de Google AI Studio.
+4. Tiempo de evacuación de la brigada: con una sola camioneta, los 3 viajes de la lista de ejemplo tardan entre 70 y 83 minutos cada uno (232.3 min en total), más que los ~60 minutos que el protocolo asume hasta la llegada del lahar.
+5. Evaluación acotada: el experimento de top_k no discrimina entre k = 2, 4, 6 y el LLM-as-Judge se probó con solo 3 casos.
+6. Mapas Folium: se generan al ejecutar (outputs/mapas/) y no se versionan en el repositorio.
