@@ -8,7 +8,9 @@
 
 * **Grupo:** AutomataUG — Equipo 5 (**Ruta Segura**)
 * **Aplicación Web en Producción (Vercel):** [https://ruta-segura-ai-cotopaxi-s83t.vercel.app](https://ruta-segura-ai-cotopaxi-s83t.vercel.app)
-* **Video de Sustentación y Demo (YouTube):** [https://youtu.be/UoGCXfi8Plc](https://youtu.be/UoGCXfi8Plc)
+* **🔴 VIDEO PRINCIPAL — Presentación Completa Equipo 5 (Erick, Guadalupe, Wilson y Bolívar):**
+  [![VIDEO PRINCIPAL EQUIPO 5](https://img.shields.io/badge/%E2%96%B6_VIDEO_PRINCIPAL_EQUIPO_5-PRESENTACI%C3%93N_COMPLETA-DC2626?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/HMeGvDoaWJ8) → **[https://youtu.be/HMeGvDoaWJ8](https://youtu.be/HMeGvDoaWJ8)** *(Recomendado — App en Producción + Cuaderno + Motor GIS + Pytest/Judge)*
+* **Video Demo Web en Vivo (Acto I — Producción Vercel):** [https://youtu.be/UoGCXfi8Plc](https://youtu.be/UoGCXfi8Plc)
 * **Repositorio GitHub:** [https://github.com/erick007bon/ruta-segura-ai-cotopaxi](https://github.com/erick007bon/ruta-segura-ai-cotopaxi)
 * **Integrantes:**
   * Erick Reinaldo Flores Zambrano (`erick.floreszam@ug.edu.ec`)
